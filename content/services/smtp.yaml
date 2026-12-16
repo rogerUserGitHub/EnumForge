@@ -1,0 +1,259 @@
+id: smtp
+name: SMTP
+button: SMTP
+ports:
+  - { port: 25, proto: tcp, default: true, note: "server-to-server, plaintext, may offer STARTTLS" }
+  - { port: 587, proto: tcp, note: "submission: AUTH after STARTTLS" }
+  - { port: 465, proto: tcp, note: "SMTPS, implicit TLS" }
+aliases: [postfix, exim, sendmail, opensmtpd, exchange, mail, swaks]
+category: mail
+os: [linux, windows]
+tags: [banner, user-enum, info]
+summary: >
+  Sends mail. For you: username enumeration (VRFY, EXPN, RCPT), sometimes an
+  open relay, and a way to mail users inside the network.
+
+about: |
+  SMTP **sends** mail; POP3 and IMAP are for reading it. It is plaintext unless
+  TLS is used.
+
+  For a tester it is mostly a **username-enumeration** service: `VRFY`, `EXPN`
+  and `RCPT TO` often answer differently for real and unknown users. Sometimes
+  it is an **open relay** that forwards spoofed mail, and it is a way to **send
+  mail** to users inside the network (a lab user who "reads mail" and clicks).
+  The banner names the software: old OpenSMTPD and Exim versions have
+  well-known remote code execution bugs.
+
+how_it_works: |
+  | Port | Use |
+  |---|---|
+  | **25** | Server-to-server delivery; plaintext, may offer `STARTTLS` |
+  | **587** | Submission: clients log in (`AUTH`) after `STARTTLS` |
+  | **465** | SMTPS: TLS from the first byte |
+
+  | Command | Does |
+  |---|---|
+  | `HELO` / `EHLO <name>` | Start the session (`EHLO` also lists extensions) |
+  | `VRFY <user>` | Does this mailbox exist? |
+  | `EXPN <list>` | Expand a mailing list into its members |
+  | `MAIL FROM:<addr>` | Sender |
+  | `RCPT TO:<addr>` | Recipient; also usable for user enumeration |
+  | `DATA` | Message body; end with a line holding only `.` |
+  | `RSET` / `NOOP` / `QUIT` | Reset / keep alive / leave |
+
+  {{explainer:tls}}
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Software, hostname and which commands (VRFY, EXPN, AUTH, STARTTLS) are on.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{#defaultport}}25,465,587{{/defaultport}}{{^defaultport}}{{port}}{{/defaultport}} {{target}}{{#outdir}} -oA {{outdir}}/smtp{{/outdir}}"
+    output: |
+      25/tcp open  smtp    Postfix smtpd                                ← software → searchsploit
+      |_smtp-commands: mail1.example.lab, PIPELINING, SIZE 10240000, VRFY, ETRN, STARTTLS, ENHANCEDSTATUSCODES, 8BITMIME, DSN
+                       ↑ hostname                                         ↑ VRFY allowed → user enum
+    read_output:
+      - "`VRFY` / `EXPN` in the list = user enumeration likely works"
+      - "`AUTH PLAIN LOGIN` = logins supported (usually on 587)"
+      - "The first word of `smtp-commands` is the hostname → `/etc/hosts`"
+      - "Version in the banner → `searchsploit`: OpenSMTPD < 6.6.2 (CVE-2020-7247), several Exim versions"
+
+  - id: banner
+    title: Talk to it by hand
+    why: The banner and the EHLO reply, exactly as the server says them.
+    tags: [banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+          - cmd: |-
+              EHLO test
+              QUIT
+            interactive: true
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:587 -starttls smtp -quiet"
+            note: 587 (or 25) with STARTTLS
+          - cmd: "openssl s_client -connect {{target}}:465 -quiet"
+            note: SMTPS
+      - tool: telnet
+        commands:
+          - cmd: "telnet {{target}} {{port}}"
+    output: |
+      220 mail1.example.lab ESMTP Postfix (Ubuntu)         ← banner
+      EHLO test
+      250-mail1.example.lab
+      250-VRFY
+      250-STARTTLS
+      250 DSN
+    read_output:
+      - "`220` = ready; the text after it often names host and software"
+
+  - id: user-enum
+    title: Enumerate usernames
+    why: Three methods (VRFY, EXPN, RCPT); one usually works when another is off.
+    details: |
+      **Sanity check first:** `VRFY` a name that can't exist. If it gets the same
+      answer as `root`, VRFY tells you nothing on this server; try RCPT mode.
+      `-w 15` waits up to 15 s per reply: slow servers give false negatives
+      without it. `-D` adds `@domain` to each name, which RCPT mode often needs.
+    tags: [user-enum, anon]
+    tools:
+      - tool: smtp-user-enum
+        commands:
+          - cmd: "smtp-user-enum -M VRFY -U {{#userlist}}{{userlist}}{{/userlist}}{{^userlist}}{{seclists}}/Usernames/Names/names.txt{{/userlist}} -t {{target}} -p {{port}} -w 15"
+          - cmd: "smtp-user-enum -M RCPT -U {{#userlist}}{{userlist}}{{/userlist}}{{^userlist}}{{seclists}}/Usernames/Names/names.txt{{/userlist}}{{#domain}} -D {{domain}}{{/domain}} -t {{target}} -p {{port}} -w 15"
+            note: when VRFY is disabled
+          - cmd: "smtp-user-enum -M EXPN -U {{#userlist}}{{userlist}}{{/userlist}}{{^userlist}}{{seclists}}/Usernames/Names/names.txt{{/userlist}} -t {{target}} -p {{port}} -w 15"
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+          - cmd: |-
+              VRFY root
+              VRFY aaaaaaaaaaaaaaaa
+              EHLO test
+              MAIL FROM:<test@test.com>
+              RCPT TO:<{{#user}}{{user}}{{/user}}{{^user}}root{{/user}}@{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}}>
+              RCPT TO:<nosuchuser@{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}}>
+            interactive: true
+            note: compare a real name with one that can't exist
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script smtp-enum-users {{target}}"
+    tables:
+      - title: How to read the replies
+        columns: [Reply, Means]
+        rows:
+          - ["`250`", "User exists"]
+          - ["`550` / `551` / `553`", "User doesn't exist"]
+          - ["`252`", "Can't verify, but will accept; often returned for every name → unreliable"]
+          - ["`502`, or `252` for everything", "VRFY disabled → use RCPT mode"]
+    output: |
+      ######## Scan started at Tue Dec 16 10:02:11 2026 #########
+      10.10.10.5: root exists
+      10.10.10.5: alice exists
+      ######## Scan completed at Tue Dec 16 10:04:36 2026 #########
+    read_output:
+      - "Confirmed names → `users.txt` for password attacks on POP3, IMAP, SSH"
+    warnings:
+      - type: info
+        text: Never trust one tool or one mode. A server that answers `252` for everything makes VRFY results meaningless.
+
+  - id: relay
+    title: Check for an open relay
+    why: An open relay forwards mail from anyone to anyone, so spoofed mail looks internal.
+    tags: [anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script smtp-open-relay -v {{target}}"
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+          - cmd: |-
+              EHLO test
+              MAIL FROM:<attacker@outside.example>
+              RCPT TO:<someone@another.example>
+            interactive: true
+            note: external sender → external recipient
+    output: |
+      |_smtp-open-relay: Server is an open relay (16/16 tests)
+    read_output:
+      - "`250` to the external RCPT = relays (open); `554 Relay access denied` = closed"
+      - "An open relay is a finding on its own (spoofing, phishing, spam)"
+
+  - id: send
+    title: Send an email
+    why: For a lab user who reads mail, to test spoofing, or as proof of an open relay.
+    tags: [anon, login]
+    tools:
+      - tool: swaks
+        commands:
+          - cmd: "swaks --server {{target}} --port {{port}} --from it-support@{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}} --to {{?recipient}} --header 'Subject: Password reset' --body 'Please check http://{{#lhost}}{{lhost}}{{/lhost}}{{^lhost}}<lhost>{{/lhost}}/reset'{{#creds}} --auth-user {{user}} --auth-password {{pass}} -tls{{/creds}}"
+            note: "add --attach @file.docx for an attachment"
+      - tool: nc
+        commands:
+          - cmd: |-
+              EHLO example.lab
+              MAIL FROM:<it-support@example.lab>
+              RCPT TO:<{{?recipient}}>
+              DATA
+              From: <it-support@example.lab>
+              To: <{{?recipient}}>
+              Subject: Password reset
+
+              Please check the link.
+              .
+              QUIT
+            interactive: true
+            note: the . on its own line ends the message
+    read_output:
+      - "`250 2.0.0 Ok: queued` = accepted"
+
+  - id: brute
+    title: Brute-force SMTP AUTH
+    why: Only when AUTH is offered (usually 587). Valid mail logins work on IMAP and POP3 too.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -s {{port}} -f {{target}} smtp"
+    warnings:
+      - type: lockout
+        text: Mail accounts are usually system or domain accounts; failed logins count toward lockout.
+
+troubleshooting:
+  - symptom: "`252` for every VRFY"
+    cause: The server won't confirm users
+    fix: Use RCPT mode with `-D <domain>`
+  - symptom: "`502 5.5.2 Error: command not recognized` on VRFY"
+    cause: VRFY disabled (`disable_vrfy_command = yes`)
+    fix: RCPT or EXPN mode
+  - symptom: smtp-user-enum finds nothing on a slow lab
+    cause: Replies arrive after the default timeout
+    fix: "Add `-w 15`"
+  - symptom: "`530 Must issue a STARTTLS command first`"
+    cause: The server requires TLS before AUTH
+    fix: "`openssl s_client -starttls smtp`, or `swaks -tls`"
+
+config_review:
+  file: /etc/postfix/main.cf
+  read: "grep -v '^#' /etc/postfix/main.cf | sed -r '/^\\s*$/d'"
+  rows:
+    - setting: "mynetworks = 0.0.0.0/0"
+      why: Anyone may relay without logging in → open relay
+    - setting: "myhostname / mydestination"
+      why: The mail domains the server handles
+    - setting: "smtpd_banner"
+      why: What the 220 banner reveals
+    - setting: "disable_vrfy_command = yes"
+      why: VRFY off; RCPT enumeration still works
+    - setting: "home_mailbox / /var/mail/"
+      why: Where mail is stored; read users' mail directly
+
+report:
+  findings:
+    - Open mail relay
+    - User enumeration via VRFY / EXPN / RCPT
+    - Software and version disclosed in the banner
+    - Authentication over plaintext
+  remediation: |
+    Restrict relaying to authenticated users and internal networks, disable VRFY
+    and EXPN, require TLS before AUTH, and hide the version in the banner.
+
+see_also: [imap, pop3]
+sources:
+  - { title: "HackTricks: Pentesting SMTP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-smtp/index.html" }
+  - { title: "Postfix configuration parameters", url: "https://www.postfix.org/postconf.5.html" }
+  - { title: "swaks", url: "https://github.com/jetmore/swaks" }
+
+seo:
+  title: "SMTP Enumeration (Port 25): VRFY User Enum, Open Relay, swaks"
+  description: "SMTP enumeration on port 25, 465 and 587: smtp-user-enum with VRFY, EXPN and RCPT, open relay checks with nmap, sending test mail with swaks, Postfix config."

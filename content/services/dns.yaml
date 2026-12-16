@@ -1,0 +1,230 @@
+id: dns
+name: DNS
+button: DNS
+ports:
+  - { port: 53, proto: tcp, default: true, note: "TCP = zone transfers and large answers" }
+  - { port: 53, proto: udp, note: "normal lookups" }
+aliases: [bind, named, dig, axfr, zone-transfer, subdomain]
+category: network
+os: [linux, windows, network]
+tags: [info, user-enum]
+summary: >
+  A map of the network. Zone transfers hand over every hostname; otherwise
+  query record types and brute-force subdomains.
+
+about: |
+  DNS turns names into addresses, and also lists a domain's mail servers, name
+  servers and other hosts. For a tester a DNS server is a **map of the
+  network**: hostnames (`dc01`, `vpn`, `wsus`, `dev`) and their IPs, often
+  including internal ones you can't otherwise see.
+
+  `53/tcp` open is the cue to try a **zone transfer** (AXFR): if
+  `allow-transfer` is too wide, anyone can download the whole zone.
+
+how_it_works: |
+  **`dig <type> <name> @<server>`.** Always give `@<target>`; without it you are
+  asking your own resolver.
+
+  | Record | Returns | Why you care |
+  |---|---|---|
+  | `A` / `AAAA` | Address | New targets |
+  | `CNAME` | Alias | Several names on one host = vhosts; aliases to dead hosts = takeover |
+  | `MX` | Mail servers | SMTP / IMAP targets |
+  | `NS` | Name servers | More servers to query and transfer from |
+  | `TXT` | SPF, verification tokens | `MS=` (Microsoft 365), `google-site-verification`… name the services in use |
+  | `SOA` | Zone info + admin mailbox | `root.example.lab.` = `root@example.lab` |
+  | `PTR` | IP → name | Names for scanned IPs |
+  | `SRV` | Host and port of a service | AD: `_ldap._tcp.dc._msdcs.<domain>` finds the domain controllers |
+
+  | You see | Means |
+  |---|---|
+  | `status: NOERROR`, `ANSWER: 0` | The name exists, but has no record of that type |
+  | `status: NXDOMAIN` | The name doesn't exist |
+  | `status: REFUSED` | Not its zone, or you aren't allowed |
+  | flag `aa` | Authoritative answer |
+  | `recursion requested but not available` | Normal: it only answers for its own zones |
+  | `SERVER:` shows your resolver | You forgot `@<target>` |
+
+  {{explainer:hosts}}
+
+auth_modes: [anon]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Software and version; 53/tcp open means a zone transfer is worth trying.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sU -sT -sV -p 53 --script dns-nsid {{target}}{{#outdir}} -oA {{outdir}}/dns{{/outdir}}"
+    output: |
+      53/tcp open  domain  ISC BIND 9.16.1 (Ubuntu Linux)
+      53/udp open  domain  ISC BIND 9.16.1 (Ubuntu Linux)
+      | dns-nsid:
+      |_  bind.version: 9.16.1-Ubuntu
+
+  - id: domain
+    title: Find the domain name
+    why: You need it before anything else.
+    details: |
+      Other sources: TLS certificates, `smb-os-discovery`, `rdp-ntlm-info`, web
+      pages and email addresses. Put it in the Domain field.
+    tags: [anon]
+    tools:
+      - tool: dig
+        commands:
+          - cmd: "dig -x {{target}} @{{target}}"
+            note: the server's own name
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} smb {{target}}"
+            note: "(domain:…) in the banner, if SMB is open"
+    output: |
+      ;; ANSWER SECTION:
+      5.10.10.10.in-addr.arpa. 604800 IN PTR ns1.example.lab.   ← domain = example.lab
+
+  - id: records
+    title: Basic queries
+    why: Name servers, admin contact, mail servers, TXT tokens and domain controllers.
+    tags: [anon]
+    tools:
+      - tool: dig
+        commands:
+          - cmd: "dig ns {{domain}} @{{target}}"
+            note: other name servers; query and transfer from each
+          - cmd: "dig soa {{domain}} @{{target}}"
+          - cmd: "dig any {{domain}} @{{target}}"
+            note: many servers refuse ANY (RFC 8482); then ask type by type
+          - cmd: "dig mx {{domain}} @{{target}}"
+          - cmd: "dig txt {{domain}} @{{target}}"
+          - cmd: "dig CH TXT version.bind @{{target}}"
+            note: server software
+          - cmd: "dig srv _ldap._tcp.dc._msdcs.{{domain}} @{{target}}"
+            note: AD domain controllers
+      - tool: host
+        commands:
+          - cmd: "host -t ns {{domain}} {{target}}"
+          - cmd: "host -t mx {{domain}} {{target}}"
+    output: |
+      ;; ANSWER SECTION:
+      example.lab.   604800  IN  SOA  ns1.example.lab. admin.example.lab. 2 604800 86400 2419200 604800
+                                                       ↑ admin mailbox = admin@example.lab
+
+  - id: axfr
+    title: Zone transfer (AXFR)
+    why: "The big win: every hostname and IP in the zone."
+    details: |
+      **Try it on every zone you discover**, and against every name server from
+      `dig ns`. Sub-zones (`internal.example.lab`) often hold the internal hosts.
+      The server after `@` stays the DNS server; only the zone name changes. The
+      IPs in the answers are hosts, not DNS servers.
+    tags: [anon, download]
+    tools:
+      - tool: dig
+        commands:
+          - cmd: "dig axfr {{domain}} @{{target}}"
+          - cmd: "dig axfr {{?subzone}} @{{target}}"
+            note: every sub-zone you found
+      - tool: dnsrecon
+        commands:
+          - cmd: "dnsrecon -d {{domain}} -n {{target}} -t axfr"
+    output: |
+      example.lab.            604800 IN SOA ns1.example.lab. admin.example.lab. …
+      app.example.lab.        604800 IN A   10.10.10.20
+      internal.example.lab.   604800 IN A   10.10.10.30    ← a sub-zone: transfer that too
+      mail1.example.lab.      604800 IN A   10.10.10.25
+    read_output:
+      - "`; Transfer failed.` = transfers are restricted for that zone → brute-force"
+      - "Zone files often list IPs outside your scope; check before scanning them"
+
+  - id: brute
+    title: Brute-force subdomains
+    why: When AXFR fails, ask for <word>.<domain> and keep what resolves.
+    details: |
+      Start with `subdomains-top1million-5000.txt`, then 20000, then 110000.
+      **Wildcard test first:** `dig +short xq7zz3lp.<domain> @<target>`. Any
+      answer means every name resolves; ignore hits on that IP.
+    tags: [brute, anon]
+    tools:
+      - tool: dnsenum
+        commands:
+          - cmd: "dnsenum --dnsserver {{target}} --threads 10 --noreverse -r -f {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt {{domain}}"
+            note: "-r = recurse into found sub-domains; leave out --enum (needs internet)"
+      - tool: dnsrecon
+        commands:
+          - cmd: "dnsrecon -d {{domain}} -n {{target}} -t brt -D {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt"
+      - tool: fierce
+        commands:
+          - cmd: "fierce --domain {{domain}} --dns-servers {{target}} --subdomain-file {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt"
+            note: good at spotting wildcard DNS
+      - tool: bash
+        commands:
+          - cmd: |-
+              while read -r sub; do ip=$(dig +short "$sub".{{domain}} @{{target}}); [ -n "$ip" ] && echo "$sub.{{domain}} $ip"; done < {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt | tee subdomains.txt
+            note: nothing to install
+    output: |
+      www.example.lab.       300  IN  A  10.10.10.20
+      support.example.lab.   300  IN  A  10.10.10.20     ← same IP as www = same server → vhosts
+    read_output:
+      - "Many names on one IP = one web server, several sites: add them all to `/etc/hosts`"
+    next:
+      - text: Several names on one web server? Fuzz vhosts
+        step: web#vhosts
+
+  - id: reverse
+    title: Reverse sweep
+    why: Names for every IP in a range.
+    tags: [anon]
+    tools:
+      - tool: dnsrecon
+        commands:
+          - cmd: "dnsrecon -r {{?range}} -n {{target}}"
+            note: "e.g. 10.10.10.0/24"
+    read_output:
+      - "Names hint at roles: `dc01`, `vpn`, `backup`, `wsus`, `jenkins`, `git`"
+
+troubleshooting:
+  - symptom: "`connection timed out; no servers could be reached`"
+    cause: 53/udp blocked, or wrong IP
+    fix: "`dig +tcp …`"
+  - symptom: dig ignores my /etc/hosts entry
+    cause: dig and nslookup always ask a DNS server
+    fix: "Test with `getent hosts <name>`, `ping` or `curl`"
+  - symptom: Every subdomain resolves
+    cause: Wildcard DNS
+    fix: "Filter that IP; fierce and dnsenum warn about it"
+
+config_review:
+  file: /etc/bind/named.conf.options
+  read: "cat /etc/bind/named.conf*; ls /etc/bind/"
+  intro: |
+    Zone files (`/etc/bind/db.<domain>`) hold every record in plain text: read
+    them instead of brute-forcing.
+  rows:
+    - setting: "allow-transfer { any; };"
+      why: AXFR for everyone
+    - setting: "allow-query"
+      why: Who may ask; `any` on an internal server
+    - setting: "allow-recursion { any; };"
+      why: Open resolver (abused for DDoS amplification)
+    - setting: "allow-update / rndc key"
+      why: A leaked key lets you add or change records
+
+report:
+  findings:
+    - Zone transfer allowed to any host
+    - Open recursive resolver
+    - Server version disclosed
+  remediation: |
+    Restrict `allow-transfer` to the secondary name servers and
+    `allow-recursion` to internal clients, and hide the version.
+
+see_also: [web, ldap]
+sources:
+  - { title: "HackTricks: Pentesting DNS", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-dns.html" }
+  - { title: "BIND 9 reference", url: "https://bind9.readthedocs.io/" }
+
+seo:
+  title: "DNS Enumeration (Port 53): Zone Transfer, dig, Subdomains"
+  description: "DNS enumeration on port 53: dig records, zone transfer (AXFR), SRV records for domain controllers, subdomain brute force with dnsenum, dnsrecon and fierce."

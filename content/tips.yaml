@@ -1,0 +1,11 @@
+# Tip of the day, shown in the empty output state.
+- Grab the banner by hand before you trust the scanner. `nc` and `openssl s_client` show you exactly what the service says.
+- A version string is a search term. `searchsploit <product> <version>` takes ten seconds and sometimes ends the box.
+- Try every credential you find on every service you can reach. Reuse is the most common way in.
+- Check the password policy before you spray. A lockout ends the engagement faster than any firewall.
+- Two tools disagree about a share or a login? Confirm by hand. Never cross something off based on one tool.
+- Write down every username you see (RPC, SMTP, certificates, file metadata). `users.txt` grows all engagement.
+- A writable share or FTP directory that is also a web root is a foothold. Check where uploads end up.
+- Port 993 shows nothing with `nc`? It is TLS from the first byte. Use `openssl s_client -connect host:993`.
+- Certificates leak hostnames and email addresses. Read the subject and the SANs, then add the names to /etc/hosts.
+- On the OSCP, Metasploit is allowed on one machine only. Turn on OSCP-safe to hide those modules.

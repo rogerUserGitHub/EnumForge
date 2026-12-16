@@ -1,0 +1,232 @@
+id: mysql
+name: MySQL / MariaDB
+button: MySQL
+ports:
+  - { port: 3306, proto: tcp, default: true }
+aliases: [mariadb, sql, lamp]
+category: db
+os: [linux, windows]
+tags: [login, download, rce]
+summary: >
+  The LAMP database. Blank root passwords, hashes in mysql.user, and with
+  secure_file_priv empty: file read and write.
+
+about: |
+  MySQL is the open-source relational database behind most **LAMP** and **LEMP**
+  stacks; **MariaDB** is a drop-in fork with the same client and commands. A web
+  app on the same box almost always has a MySQL account, with its password in a
+  config file on disk.
+
+  Worth pulling: application tables (users, **password hashes**, emails,
+  config), the `mysql.user` table (database-account hashes), and, with enough
+  privilege, **local file read and write**, which can become code execution
+  through a web root.
+
+how_it_works: |
+  **The `-p` quirk.** The password is glued to the flag: `-pP4SSw0rd`. With a
+  space, mysql treats the next word as the database name. A bare `-p` prompts.
+
+  | Default database | Holds |
+  |---|---|
+  | `information_schema`, `performance_schema`, `sys` | Metadata and management |
+  | `mysql` | Accounts and grants (`mysql.user` = the hash target) |
+  | anything else | Created by someone: the real prize |
+
+  **`secure_file_priv` is the gate** for file access: empty = `LOAD_FILE` and
+  `INTO OUTFILE` work anywhere; a path = only there; `NULL` = disabled.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Exact version, and checks for empty passwords and old auth-bypass bugs.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{port}} --script 'mysql*' {{target}}{{#outdir}} -oA {{outdir}}/mysql{{/outdir}}"
+    tables:
+      - columns: [Script, Does]
+        rows:
+          - ["`mysql-info`", "Protocol, exact version, capabilities, salt"]
+          - ["`mysql-empty-password`", "Checks root (and others) for a blank password"]
+          - ["`mysql-enum`", "Guesses valid usernames"]
+          - ["`mysql-users` / `mysql-databases`", "Accounts / databases (needs creds)"]
+          - ["`mysql-dump-hashes`", "Password hashes (needs creds)"]
+          - ["`mysql-vuln-cve2012-2122`", "Auth bypass in old MySQL/MariaDB"]
+    output: |
+      3306/tcp open  mysql   MySQL 8.0.27-0ubuntu0.20.04.1      ← exact version → searchsploit
+      | mysql-info:
+      |   Protocol: 10
+      |   Version: 8.0.27-0ubuntu0.20.04.1
+      |_  Auth Plugin Name: caching_sha2_password
+    warnings:
+      - type: info
+        text: "`mysql-empty-password` is a classic false positive. It means \"try it\", not \"it's true\": always confirm by connecting."
+
+  - id: connect
+    title: Connect
+    why: Blank root first, then every credential you have.
+    tags: [login, anon]
+    tools:
+      - tool: mysql
+        commands:
+          - cmd: "mysql -u root -h {{target}}{{^defaultport}} -P {{port}}{{/defaultport}}"
+            note: blank root password?
+          - cmd: "mysql -u {{#user}}{{user}}{{/user}}{{^user}}root{{/user}} {{pass|mysqlglued}} -h {{target}}{{^defaultport}} -P {{port}}{{/defaultport}}"
+            note: no space between -p and the password
+          - cmd: "mysql -u {{#user}}{{user}}{{/user}}{{^user}}root{{/user}} -p -h {{target}}{{^defaultport}} -P {{port}}{{/defaultport}}"
+            note: prompt instead (keeps the password out of your history)
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mysql {{target}} {{> nxc_creds}}"
+            cidr: true
+    tables:
+      - title: Reading the errors
+        columns: [Message, Means]
+        rows:
+          - ["`ERROR 1045 (28000): Access denied … (using password: NO)`", "Blank password rejected"]
+          - ["`ERROR 1045 … (using password: YES)`", "Wrong password"]
+          - ["`ERROR 2002 / 2003 … Can't connect`", "Not reachable, or bound to localhost only"]
+          - ["`Host '…' is not allowed to connect`", "Your IP isn't in the account's allowed hosts"]
+          - ["`ERROR 2026 … SSL`", "Newer client insists on TLS: add `--skip-ssl`"]
+
+  - id: enum
+    title: Enumerate from the prompt
+    why: Find the application database, its user table, and the account hashes.
+    tags: [login, download]
+    when: [creds]
+    tools:
+      - tool: mysql
+        commands:
+          - cmd: |-
+              show databases;
+              select version();
+              select user(), current_user();
+              use {{?database}};
+              show tables;
+              show columns from {{?table}};
+              select * from {{?table}};
+              select user,authentication_string from mysql.user;
+              select host,unique_users from sys.host_summary;
+            interactive: true
+            prompt: 'mysql>'
+          - cmd: "mysql -u {{user}} {{pass|mysqlglued}} -h {{target}} -e 'show databases;'"
+            note: one query without an interactive session
+    output: |
+      +--------------------+
+      | Database           |
+      +--------------------+
+      | information_schema |
+      | mysql              |
+      | performance_schema |
+      | sys                |
+      | wordpress          |     ← custom database: look here
+      +--------------------+
+    read_output:
+      - "`mysql.user` hashes: `authentication_string` (5.7/8.0) or `password` (older)"
+      - "App tables (`wp_users`, `users`) hold the application's password hashes"
+
+  - id: files
+    title: Privileged abuse — file read and write
+    why: With FILE privilege and secure_file_priv empty, read configs and write a web shell.
+    tags: [login, upload, download]
+    when: [creds]
+    tools:
+      - tool: mysql
+        commands:
+          - cmd: |-
+              show grants;
+              show variables like 'secure_file_priv';
+              select load_file('/etc/passwd');
+              select load_file('/var/www/html/config.php');
+            interactive: true
+            prompt: 'mysql>'
+          - cmd: |-
+              select 'authorized security test' into outfile '/var/www/html/eftest.txt';
+            interactive: true
+            prompt: 'mysql>'
+            note: harmless write test into the web root; then browse to /eftest.txt
+    read_output:
+      - "`secure_file_priv` empty = read/write anywhere; a path = only there; `NULL` = disabled"
+      - "Files are written as the mysql OS user, and `INTO OUTFILE` never overwrites an existing file"
+    warnings:
+      - type: info
+        text: Note every file you write, for cleanup and the report.
+
+  - id: brute
+    title: Brute-force
+    why: Default and weak passwords are common on internal databases.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -s {{port}} -f {{target}} mysql"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mysql {{target}} {{> nxc_creds}} --continue-on-success"
+    warnings:
+      - type: lockout
+        text: MySQL blocks a host after `max_connect_errors` failed connections (default 100).
+
+reference:
+  - title: "mysql> commands"
+    columns: [Command, Does]
+    rows:
+      - ["`show databases;`", "List databases"]
+      - ["`use <db>;`", "Select a database"]
+      - ["`show tables;`", "Tables in the selected database"]
+      - ["`show columns from <table>;`", "A table's columns"]
+      - ["`select * from <table>;`", "Dump a table"]
+      - ["`select * from <table> where <col> = \"<str>\";`", "Search a table"]
+      - ["`show grants;`", "What this account may do"]
+
+troubleshooting:
+  - symptom: "`-p password` asks for a database"
+    cause: Space after -p
+    fix: "Glue it: `-pPassword`"
+  - symptom: "`ERROR 2026 (HY000): TLS/SSL error`"
+    cause: Newer MariaDB clients verify the server certificate
+    fix: "Add `--skip-ssl` (or `--ssl=0`)"
+  - symptom: "`Host is blocked because of many connection errors`"
+    cause: "`max_connect_errors` reached"
+    fix: Stop; an admin must run `FLUSH HOSTS`
+
+config_review:
+  file: /etc/mysql/mysql.conf.d/mysqld.cnf
+  read: "grep -rv '^#' /etc/mysql/ 2>/dev/null | sed -r '/:\\s*$/d'"
+  rows:
+    - setting: "user"
+      why: The OS account MySQL runs as; root means file writes land as root
+    - setting: "password"
+      why: A cleartext password in the config; reuse it
+    - setting: "admin_address"
+      why: Admin-interface listen address
+    - setting: "bind-address = 0.0.0.0"
+      why: Listening on all interfaces (127.0.0.1 = local only)
+    - setting: "secure_file_priv (empty)"
+      why: LOAD_FILE and INTO OUTFILE enabled everywhere
+    - setting: "debug / sql_warnings"
+      why: Verbose errors leak query structure (helps SQL injection)
+
+report:
+  findings:
+    - Blank or default root password
+    - MySQL reachable from the network
+    - "`secure_file_priv` empty (file read/write)"
+    - Cleartext credentials in configuration files
+  remediation: |
+    Bind MySQL to localhost or restrict it with a firewall, set strong passwords
+    for every account, set `secure_file_priv` to a dedicated directory, and give
+    application accounts only the privileges they need.
+
+see_also: [mssql, ssh]
+sources:
+  - { title: "HackTricks: Pentesting MySQL", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-mysql.html" }
+  - { title: "MySQL secure_file_priv", url: "https://dev.mysql.com/doc/refman/8.0/en/server-system-variables.html#sysvar_secure_file_priv" }
+
+seo:
+  title: "MySQL Enumeration (Port 3306): Login, Hashes, File Read"
+  description: "MySQL and MariaDB enumeration on port 3306: nmap mysql scripts, blank root password, mysql client commands, mysql.user hashes and secure_file_priv file read."

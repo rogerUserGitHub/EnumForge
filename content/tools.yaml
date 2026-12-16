@@ -1,0 +1,297 @@
+# Tool registry. Every `tool:` in a service step must have an entry here.
+# oscp: ok | restricted (Metasploit-style: counts toward the exam limit) | banned
+- id: nmap
+  name: nmap
+  description: Port scanner with version detection and the NSE script engine.
+  install: sudo apt install nmap
+  oscp: ok
+- id: nxc
+  name: NetExec (nxc)
+  description: Swiss-army knife for SMB, WinRM, LDAP, MSSQL, FTP, SSH … spraying and enumeration. Successor of CrackMapExec.
+  install: pipx install git+https://github.com/Pennyw0rth/NetExec
+  oscp: ok
+  aliases: [netexec, crackmapexec, cme]
+- id: smbclient
+  name: smbclient
+  description: Samba's FTP-like SMB client. Lists shares and opens an interactive session.
+  install: sudo apt install smbclient
+  oscp: ok
+- id: smbmap
+  name: smbmap
+  description: Lists shares with your permission on each, and can recurse and download.
+  install: sudo apt install smbmap
+  oscp: ok
+- id: rpcclient
+  name: rpcclient
+  description: Talks MS-RPC over SMB (IPC$). Users, groups, shares and the domain policy.
+  install: sudo apt install smbclient
+  oscp: ok
+- id: enum4linux-ng
+  name: enum4linux-ng
+  description: Runs the usual SMB/RPC/LDAP enumeration in one go and writes JSON/YAML.
+  install: sudo apt install enum4linux-ng
+  oscp: ok
+- id: impacket
+  name: Impacket
+  description: Python implementations of Windows protocols (samrdump, lookupsid, psexec, smbclient …).
+  install: sudo apt install python3-impacket   # or: pipx install impacket
+  oscp: ok
+- id: msfconsole
+  name: Metasploit
+  description: Exploitation framework. Its auxiliary scanners also do enumeration.
+  install: sudo apt install metasploit-framework
+  oscp: restricted
+  oscp_note: Metasploit may be used on one exam machine only.
+  aliases: [metasploit, msf]
+- id: nc
+  name: netcat (nc)
+  description: Raw TCP/UDP connections. The quickest banner grab on plaintext ports.
+  install: sudo apt install netcat-openbsd
+  oscp: ok
+  aliases: [netcat, ncat]
+- id: telnet
+  name: telnet
+  description: Plain interactive TCP client. Handy to type protocol commands by hand.
+  install: sudo apt install telnet
+  oscp: ok
+- id: openssl
+  name: openssl s_client
+  description: TLS client. Use it instead of nc on TLS ports (993, 995, 990) and for STARTTLS.
+  install: sudo apt install openssl
+  oscp: ok
+- id: ftp
+  name: ftp
+  description: The classic interactive FTP client.
+  install: sudo apt install ftp
+  oscp: ok
+- id: lftp
+  name: lftp
+  description: Scriptable FTP/FTPS/SFTP client with mirroring and better TLS support.
+  install: sudo apt install lftp
+  oscp: ok
+- id: wget
+  name: wget
+  description: Non-interactive downloader. `-m` mirrors a whole FTP tree.
+  install: sudo apt install wget
+  oscp: ok
+- id: curl
+  name: curl
+  description: Speaks FTP, IMAP, POP3, SMB and HTTP from one command line.
+  install: sudo apt install curl
+  oscp: ok
+- id: hydra
+  name: THC Hydra
+  description: Online password brute-forcer for many protocols.
+  install: sudo apt install hydra
+  oscp: ok
+- id: bash
+  name: bash
+  description: Plain shell, for loops and one-liners around other tools.
+  install: (preinstalled)
+  oscp: ok
+- id: searchsploit
+  name: searchsploit
+  description: Offline search of Exploit-DB for a product and version.
+  install: sudo apt install exploitdb
+  oscp: ok
+- id: ssh
+  name: OpenSSH client
+  description: The ssh client. `-v` shows the accepted authentication methods.
+  install: sudo apt install openssh-client
+  oscp: ok
+- id: ssh-audit
+  name: ssh-audit
+  description: Checks an SSH server's algorithms and version against known weaknesses.
+  install: sudo apt install ssh-audit
+  oscp: ok
+- id: rlogin
+  name: rlogin
+  description: Interactive r-services login (port 513).
+  install: sudo apt install rsh-client
+  oscp: ok
+- id: rsh
+  name: rsh / rcp
+  description: Run a command or copy files through r-services trust (port 514).
+  install: sudo apt install rsh-client
+  oscp: ok
+- id: rwho
+  name: rwho / rusers
+  description: Shows who is logged in on hosts that announce it (rwhod / rusersd).
+  install: sudo apt install rwho rusers
+  oscp: ok
+- id: xfreerdp
+  name: FreeRDP (xfreerdp)
+  description: RDP client with folder sharing, clipboard and pass-the-hash (Restricted Admin).
+  install: sudo apt install freerdp3-x11   # older Kali: freerdp2-x11
+  oscp: ok
+  aliases: [xfreerdp3, rdesktop, remmina]
+- id: rdp-sec-check
+  name: rdp-sec-check
+  description: Lists the RDP security layers and encryption a server accepts.
+  install: git clone https://github.com/CiscoCXSecurity/rdp-sec-check && sudo cpan Encoding::BER
+  oscp: ok
+- id: evil-winrm
+  name: Evil-WinRM
+  description: WinRM shell with upload, download and pass-the-hash.
+  install: sudo apt install evil-winrm
+  oscp: ok
+- id: tftp
+  name: tftp
+  description: Interactive TFTP client (UDP 69).
+  install: sudo apt install tftp-hpa
+  oscp: ok
+- id: rpcinfo
+  name: rpcinfo
+  description: Lists the RPC services registered with rpcbind (port 111).
+  install: sudo apt install rpcbind
+  oscp: ok
+- id: showmount
+  name: showmount
+  description: Lists an NFS server's exports.
+  install: sudo apt install nfs-common
+  oscp: ok
+- id: mount
+  name: mount (NFS)
+  description: Mounts an NFS export like a local folder.
+  install: sudo apt install nfs-common
+  oscp: ok
+- id: rsync
+  name: rsync
+  description: Lists and copies rsync daemon modules (873) or over SSH.
+  install: sudo apt install rsync
+  oscp: ok
+- id: smtp-user-enum
+  name: smtp-user-enum
+  description: Guesses usernames through SMTP VRFY, EXPN or RCPT TO.
+  install: sudo apt install smtp-user-enum
+  oscp: ok
+- id: swaks
+  name: swaks
+  description: Swiss-army knife for SMTP; sends test mail with headers, attachments and auth.
+  install: sudo apt install swaks
+  oscp: ok
+- id: mysql
+  name: mysql client
+  description: MySQL / MariaDB command-line client.
+  install: sudo apt install default-mysql-client
+  oscp: ok
+- id: odat
+  name: ODAT
+  description: Oracle Database Attacking Tool; SID guessing, password guessing, file upload.
+  install: sudo apt install odat
+  oscp: ok
+- id: sqlplus
+  name: sqlplus
+  description: Oracle's command-line client.
+  install: sudo apt install oracle-instantclient-sqlplus
+  oscp: ok
+- id: redis-cli
+  name: redis-cli
+  description: Redis command-line client.
+  install: sudo apt install redis-tools
+  oscp: ok
+- id: mongosh
+  name: mongosh
+  description: MongoDB shell (older systems ship the legacy mongo client).
+  install: see mongodb.com/try/download/shell
+  oscp: ok
+- id: onesixtyone
+  name: onesixtyone
+  description: Fast SNMP community-string brute forcer.
+  install: sudo apt install onesixtyone
+  oscp: ok
+- id: snmpwalk
+  name: snmpwalk
+  description: Walks an SNMP OID subtree (net-snmp).
+  install: sudo apt install snmp snmp-mibs-downloader
+  oscp: ok
+- id: snmp-check
+  name: snmp-check
+  description: Readable summary of everything an SNMP agent exposes.
+  install: sudo apt install snmpcheck
+  oscp: ok
+- id: braa
+  name: braa
+  description: Mass SNMP scanner; queries many OIDs or hosts quickly.
+  install: sudo apt install braa
+  oscp: ok
+- id: ipmitool
+  name: ipmitool
+  description: IPMI client for BMCs (iLO, iDRAC, Supermicro).
+  install: sudo apt install ipmitool
+  oscp: ok
+- id: hashcat
+  name: hashcat
+  description: GPU password cracker.
+  install: sudo apt install hashcat
+  oscp: ok
+- id: ldapsearch
+  name: ldapsearch
+  description: OpenLDAP command-line search client.
+  install: sudo apt install ldap-utils
+  oscp: ok
+- id: dig
+  name: dig
+  description: DNS lookup tool (bind9-dnsutils).
+  install: sudo apt install dnsutils
+  oscp: ok
+- id: host
+  name: host
+  description: Short DNS lookups.
+  install: sudo apt install dnsutils
+  oscp: ok
+- id: dnsenum
+  name: dnsenum
+  description: Records, zone-transfer attempt and subdomain brute force.
+  install: sudo apt install dnsenum
+  oscp: ok
+- id: dnsrecon
+  name: dnsrecon
+  description: DNS enumeration; AXFR, brute force, reverse sweeps.
+  install: sudo apt install dnsrecon
+  oscp: ok
+- id: fierce
+  name: fierce
+  description: Subdomain brute force with wildcard detection.
+  install: sudo apt install fierce
+  oscp: ok
+- id: whatweb
+  name: whatweb
+  description: Web technology fingerprinting.
+  install: sudo apt install whatweb
+  oscp: ok
+- id: gobuster
+  name: gobuster
+  description: Directory, file, vhost and DNS brute forcing.
+  install: sudo apt install gobuster
+  oscp: ok
+- id: feroxbuster
+  name: feroxbuster
+  description: Fast recursive content discovery.
+  install: sudo apt install feroxbuster
+  oscp: ok
+- id: ffuf
+  name: ffuf
+  description: Fast web fuzzer (paths, vhosts, parameters).
+  install: sudo apt install ffuf
+  oscp: ok
+- id: nikto
+  name: nikto
+  description: Web server scanner for outdated versions and default files.
+  install: sudo apt install nikto
+  oscp: ok
+- id: wafw00f
+  name: wafw00f
+  description: Detects web application firewalls.
+  install: sudo apt install wafw00f
+  oscp: ok
+- id: wpscan
+  name: WPScan
+  description: WordPress scanner (users, plugins, themes).
+  install: sudo apt install wpscan
+  oscp: ok
+- id: ss
+  name: ss / netstat
+  description: Lists listening sockets on the local host.
+  install: preinstalled (iproute2)
+  oscp: ok

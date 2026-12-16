@@ -1,0 +1,27 @@
+# Ports quick reference (/ports/). `id` links the row to the tool (/#id) once
+# that service exists in content/services/; until then the row is plain text.
+- { port: "21/tcp", service: FTP, id: ftp, first: "`nmap -sV -sC -p21`; try `anonymous` login" }
+- { port: "22/tcp", service: SSH, id: ssh, first: "Banner (`nc -nv`), auth methods, then credential reuse" }
+- { port: "23/tcp", service: Telnet, first: "`telnet <target>`: banner, default credentials" }
+- { port: "25/tcp", service: SMTP, id: smtp, first: "Banner; user enumeration with `VRFY` / `RCPT TO`" }
+- { port: "53/tcp+udp", service: DNS, id: dns, first: "Zone transfer: `dig axfr @<target> <domain>`" }
+- { port: "69/udp", service: TFTP, id: tftp, first: "`tftp <target>` and `get` known file names" }
+- { port: "80, 443/tcp", service: HTTP(S), id: web, first: "Browse it; `whatweb`, directory and vhost fuzzing" }
+- { port: "110, 995/tcp", service: POP3, id: pop3, first: "Banner, `CAPA`; `openssl s_client` on 995" }
+- { port: "111/tcp+udp", service: RPCbind, id: nfs, first: "`rpcinfo -p <target>`: is NFS behind it?" }
+- { port: "135/tcp", service: MSRPC / WMI, id: wmi, first: "`impacket-rpcdump`; WMI with credentials" }
+- { port: "139, 445/tcp", service: SMB, id: smb, first: "Null session: `smbclient -N -L //<target>`" }
+- { port: "143, 993/tcp", service: IMAP, id: imap, first: "Banner, capabilities; `openssl s_client` on 993" }
+- { port: "161/udp", service: SNMP, id: snmp, first: "`snmpwalk -v2c -c public <target>`; brute community strings" }
+- { port: "389, 636/tcp", service: LDAP, id: ldap, first: "Anonymous bind: `ldapsearch -x -H ldap://<target> -s base`" }
+- { port: "512–514/tcp", service: R-services, id: r-services, first: "`rlogin` / `rsh` trust; `.rhosts`" }
+- { port: "623/udp", service: IPMI, id: ipmi, first: "Version scan; dump hashes with RAKP (hashcat mode 7300)" }
+- { port: "873/tcp", service: Rsync, id: rsync, first: "List modules: `nc -nv <target> 873`, then `#list`" }
+- { port: "1433/tcp", service: MSSQL, id: mssql, first: "`nmap --script ms-sql-info`; `impacket-mssqlclient`" }
+- { port: "1521/tcp", service: Oracle TNS, id: oracle-tns, first: "SID guessing; `odat`" }
+- { port: "2049/tcp", service: NFS, id: nfs, first: "`showmount -e <target>`, then mount the export" }
+- { port: "3306/tcp", service: MySQL, id: mysql, first: "`mysql -h <target> -u root`; default credentials" }
+- { port: "3389/tcp", service: RDP, id: rdp, first: "`nmap --script rdp-*`; NLA; credential reuse" }
+- { port: "5985, 5986/tcp", service: WinRM, id: winrm, first: "`nxc winrm`; `evil-winrm` with credentials" }
+- { port: "6379/tcp", service: Redis, id: redis, first: "`redis-cli -h <target>`, then `INFO`" }
+- { port: "27017/tcp", service: MongoDB, id: mongodb, first: "`mongosh <target>`: unauthenticated access?" }

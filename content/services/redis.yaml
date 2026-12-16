@@ -1,0 +1,150 @@
+id: redis
+name: Redis
+button: Redis
+ports:
+  - { port: 6379, proto: tcp, default: true }
+aliases: [redis-cli, cache, key-value]
+category: db
+os: [linux]
+tags: [login, download, info]
+summary: >
+  In-memory key-value store, often without a password. Read every key; a
+  writable config can drop files on disk.
+
+about: |
+  Redis is an in-memory key-value store used for caches, sessions and queues.
+  Older versions and many default installs have **no password at all**, so
+  anyone who reaches the port can read every key: session tokens, cached
+  credentials, application data.
+
+  With write access, `CONFIG SET dir` and `dbfilename` let an attacker write the
+  database to an arbitrary path, the classic route to an SSH key or a web shell.
+
+how_it_works: |
+  The protocol is plain text, so `nc` works too: type `INFO` and press Enter.
+  Redis 6+ has users (ACL); `AUTH <password>` (or `AUTH <user> <password>`)
+  logs in. `-NOAUTH Authentication required` means a password is set.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Version, and whether it answers without a password.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p {{port}} --script redis-info {{target}}{{#outdir}} -oA {{outdir}}/redis{{/outdir}}"
+    output: |
+      6379/tcp open  redis   Redis key-value store 5.0.7
+      | redis-info:
+      |   Version: 5.0.7
+      |   Operating System: Linux 5.4.0-91-generic x86_64
+      |_  Role: master
+    read_output:
+      - "A filled `redis-info` = no password needed"
+
+  - id: connect
+    title: Connect and read
+    why: Server info, the databases that hold keys, then the keys themselves.
+    tags: [login, download, anon]
+    tools:
+      - tool: redis-cli
+        commands:
+          - cmd: "redis-cli -h {{target}} -p {{port}}{{#creds}} --user {{user}} --pass {{pass}}{{/creds}}"
+          - cmd: |-
+              INFO
+              INFO keyspace
+              CONFIG GET *
+              SELECT 0
+              KEYS *
+              TYPE {{?key}}
+              GET {{?key}}
+            interactive: true
+            prompt: '>'
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+    output: |
+      # Keyspace
+      db0:keys=4,expires=0,avg_ttl=0          ← database 0 holds 4 keys
+      > KEYS *
+      1) "session:alice"
+      2) "flag"
+    read_output:
+      - "`-NOAUTH Authentication required` = a password is set; try `AUTH`"
+      - "`TYPE` tells you how to read a key: `GET` (string), `HGETALL` (hash), `LRANGE k 0 -1` (list), `SMEMBERS` (set)"
+    warnings:
+      - type: info
+        text: "`KEYS *` blocks the server on large databases. On a production system prefer `SCAN 0`."
+
+  - id: write
+    title: Writable? Check the file-write route
+    why: "CONFIG SET dir + dbfilename write the database to any path the redis user can write."
+    details: |
+      Check only that the settings can be read and changed; writing an SSH key
+      or web shell is exploitation, so agree it with the scope first, and put
+      the original values back.
+    tags: [upload]
+    tools:
+      - tool: redis-cli
+        commands:
+          - cmd: |-
+              CONFIG GET dir
+              CONFIG GET dbfilename
+            interactive: true
+            prompt: '>'
+    read_output:
+      - "`dir` shows where redis writes; `/var/lib/redis` is the default"
+      - "`(error) ERR unknown command 'CONFIG'` = renamed or disabled"
+    warnings:
+      - type: destructive
+        text: "`CONFIG SET` and `SAVE` change the server and overwrite files. Record the original values."
+
+  - id: brute
+    title: Brute-force
+    why: When a password is set.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra -P {{#passlist}}{{passlist}}{{/passlist}}{{^passlist}}{{seclists}}/Passwords/Common-Credentials/10k-most-common.txt{{/passlist}} -s {{port}} -f {{target}} redis"
+
+troubleshooting:
+  - symptom: "`-DENIED Redis is running in protected mode`"
+    cause: No password and no bind; redis refuses remote clients
+    fix: Not reachable remotely; try from a shell on the host
+  - symptom: "`WRONGTYPE Operation against a key holding the wrong kind of value`"
+    cause: GET on a non-string key
+    fix: "`TYPE <key>` first"
+
+config_review:
+  file: /etc/redis/redis.conf
+  read: "grep -Ev '^#|^$' /etc/redis/redis.conf"
+  rows:
+    - setting: "requirepass"
+      why: The password, in cleartext
+    - setting: "bind / protected-mode no"
+      why: Reachable from the network
+    - setting: "rename-command CONFIG \"\""
+      why: CONFIG disabled (good)
+
+report:
+  findings:
+    - Redis reachable without authentication
+    - Sensitive data stored in keys
+    - CONFIG command available to clients
+  remediation: |
+    Bind to localhost, set `requirepass` or ACL users, keep protected mode on,
+    and rename or disable CONFIG.
+
+see_also: [mongodb]
+sources:
+  - { title: "HackTricks: Pentesting Redis", url: "https://book.hacktricks.wiki/en/network-services-pentesting/6379-pentesting-redis.html" }
+  - { title: "Redis security", url: "https://redis.io/docs/latest/operate/oss_and_stack/management/security/" }
+
+seo:
+  title: "Redis Enumeration (Port 6379): No-Auth Access, redis-cli"
+  description: "Redis enumeration on port 6379: check for unauthenticated access, read keys with redis-cli, find the config directory, and brute-force the password with hydra."

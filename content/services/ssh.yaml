@@ -1,0 +1,216 @@
+id: ssh
+name: SSH
+button: SSH
+ports:
+  - { port: 22, proto: tcp, default: true }
+  - { port: 2222, proto: tcp, note: common alternative port }
+aliases: [openssh, dropbear, sftp, scp]
+category: remote
+os: [linux, windows]
+tags: [banner, login, brute]
+summary: >
+  Encrypted remote shell. Rarely the way in by itself, but it tells you the OS
+  and it is where found passwords and keys pay off.
+
+about: |
+  SSH (Secure Shell) gives an encrypted remote shell, and carries file transfer
+  (`scp`, `sftp`) and tunnels. OpenSSH runs on almost every Linux and Unix host
+  and on recent Windows servers.
+
+  Modern OpenSSH is hard to attack directly, so treat it as three things: a
+  **fingerprint** (the banner names the version and often the exact OS
+  release), a **list of accepted logins** (passwords, or keys only), and the
+  place where **passwords and private keys you find elsewhere** turn into a
+  shell.
+
+how_it_works: |
+  **Reading the banner**
+
+  | Part | Meaning |
+  |---|---|
+  | `SSH-2.0` | SSH protocol 2 only (normal) |
+  | `SSH-1.99` | Accepts SSH-1 *and* SSH-2; SSH-1 is broken. Old server: report it |
+  | `OpenSSH_8.2p1` | Server version → `searchsploit openssh 8.2` |
+  | `Ubuntu-4ubuntu0.3` | The distribution package. Search "OpenSSH 8.2p1 Ubuntu launchpad": 8.2p1 = Ubuntu 20.04 |
+
+  **Authentication methods.** The server lists what it accepts before you log
+  in. `password` or `keyboard-interactive` means passwords work; `publickey`
+  alone means passwords are useless and you need a private key (from a share,
+  an NFS export, a backup, a file-read bug).
+
+  **OpenSSH below 7.7** answers differently for valid and invalid usernames
+  (CVE-2018-15473): a way to build `users.txt`.
+
+  {{explainer:credential-reuse}}
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: banner
+    title: Banner → version → OS
+    why: One line tells you the SSH version and usually the exact OS release.
+    tags: [scan, banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{port}} {{target}}{{#outdir}} -oA {{outdir}}/ssh{{/outdir}}"
+    output: |
+      (UNKNOWN) [10.10.10.5] 22 (ssh) open
+      SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.3          ← version + distro package
+    read_output:
+      - "`OpenSSH_8.2p1 Ubuntu-4ubuntu0.3` = Ubuntu 20.04; the package suffix maps to an exact release"
+      - "Version below 7.7 → username enumeration (CVE-2018-15473): `searchsploit openssh 7.`"
+      - "`SSH-1.99` = SSH-1 still accepted (report it)"
+    next:
+      - text: "Known version → `searchsploit openssh <version>`"
+
+  - id: auth-methods
+    title: Which logins does it accept?
+    why: Decides whether passwords are worth trying at all, or whether you need a key.
+    tags: [scan, anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script ssh-auth-methods --script-args ssh.user=root {{target}}"
+      - tool: ssh
+        commands:
+          - cmd: "ssh -v {{#user}}{{user}}{{/user}}{{^user}}root{{/user}}@{{target}}{{^defaultport}} -p {{port}}{{/defaultport}} 2>&1 | grep 'Authentications that can continue'"
+            note: press Ctrl-C at the password prompt
+    output: |
+      debug1: Authentications that can continue: publickey,password,keyboard-interactive
+    read_output:
+      - "`password` / `keyboard-interactive` = passwords work: found credentials and careful brute force are options"
+      - "`publickey` only = passwords are useless; look for private keys (`id_rsa`, `id_ed25519`) elsewhere"
+
+  - id: login
+    title: Log in with a password or a found key
+    why: Found credentials and keys become a shell here.
+    details: |
+      Your client tries your own keys first; force a password prompt with
+      `-o PreferredAuthentications=password -o PubkeyAuthentication=no`. A key
+      file must not be readable by others: `chmod 600` it first.
+    tags: [login]
+    when: [creds]
+    tools:
+      - tool: ssh
+        commands:
+          - cmd: "ssh {{user}}@{{target}}{{^defaultport}} -p {{port}}{{/defaultport}} -o PreferredAuthentications=password -o PubkeyAuthentication=no"
+            note: password login, skipping your own keys
+          - cmd: "chmod 600 {{?keyfile}} && ssh -i {{?keyfile}} {{user}}@{{target}}{{^defaultport}} -p {{port}}{{/defaultport}}"
+            note: found private key
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ssh {{target}}{{^defaultport}} --port {{port}}{{/defaultport}} {{> nxc_creds}}"
+            cidr: true
+            note: test the credential (or a list) without opening a shell
+    read_output:
+      - "`Permission denied (publickey)` = keys only; the password can't work here"
+      - "`[+]` in nxc = valid; on Linux targets nxc also shows whether the user is root"
+
+  - id: brute
+    title: Spray or brute-force passwords
+    why: Only when passwords are accepted. Keep it slow; SSH dislikes many parallel logins.
+    details: |
+      People build passwords by adding digits and a symbol to a word
+      (`Summer2026!`); hashcat rules can do the same to a wordlist.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ssh {{target}}{{^defaultport}} --port {{port}}{{/defaultport}} {{> nxc_creds}} --continue-on-success"
+            cidr: true
+            note: spray one password across users.txt
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -t 4 ssh://{{target}}:{{port}}"
+            note: "-t 4: more parallel logins get you dropped"
+    output: |
+      [22][ssh] host: 10.10.10.5   login: alice   password: Summer2026!
+    warnings:
+      - type: lockout
+        text: SSH logins usually count against the system or domain account. Check the lockout policy first.
+
+  - id: audit
+    title: Check the crypto (ssh-audit)
+    why: Weak algorithms are real report findings, even if they almost never give access.
+    tags: [scan]
+    tools:
+      - tool: ssh-audit
+        commands:
+          - cmd: "ssh-audit {{target}}{{^defaultport}}:{{port}}{{/defaultport}}"
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script ssh2-enum-algos {{target}}"
+    output: |
+      # general
+      (gen) banner: SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.3
+      # key exchange algorithms
+      (kex) ecdh-sha2-nistp256   -- [fail] using weak elliptic curves
+      # host-key algorithms
+      (key) ssh-rsa (3072-bit)   -- [fail] using weak hashing algorithm
+    read_output:
+      - "`[fail]` / `[warn]` = weak algorithms: note them for the report and move on"
+
+troubleshooting:
+  - symptom: "`Permission denied (publickey)`"
+    cause: Password logins are disabled
+    fix: You need a private key; look for one on shares, exports, backups
+  - symptom: "`Unable to negotiate … no matching host key type found. Their offer: ssh-rsa`"
+    cause: Old server, algorithms your client disabled
+    fix: "Add `-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa`"
+  - symptom: "`WARNING: UNPROTECTED PRIVATE KEY FILE!`"
+    cause: The key file is readable by others
+    fix: "`chmod 600 <keyfile>`"
+  - symptom: "`Too many authentication failures`"
+    cause: Your agent offered too many keys before the password
+    fix: "Add `-o PubkeyAuthentication=no` or `-o IdentitiesOnly=yes`"
+  - symptom: "`Host key verification failed`"
+    cause: The box was reset and has a new key
+    fix: "`ssh-keygen -R <target>`"
+
+config_review:
+  file: /etc/ssh/sshd_config
+  read: "grep -hv '^#' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed -r '/^\\s*$/d'"
+  rows:
+    - setting: "PasswordAuthentication yes"
+      why: "Passwords accepted: brute force and password reuse possible"
+    - setting: "PermitEmptyPasswords yes"
+      why: Accounts with no password can log in
+    - setting: "PermitRootLogin yes"
+      why: root can log in directly with a password
+    - setting: "Protocol 1"
+      why: Obsolete, broken protocol version
+    - setting: "AllowTcpForwarding yes / PermitTunnel yes"
+      why: You can tunnel and port-forward through this host (pivoting)
+    - setting: "X11Forwarding yes"
+      why: GUI forwarding; OpenSSH 7.2p1 had a command-injection bug in it
+    - setting: "DebianBanner yes"
+      why: The banner shows the distribution version
+    - setting: "AuthorizedKeysFile"
+      why: Where keys are read from; a writable custom path lets you plant your key
+
+report:
+  findings:
+    - Password authentication enabled (brute force possible)
+    - Root login permitted
+    - Outdated OpenSSH version
+    - Weak key-exchange, host-key or cipher algorithms
+    - SSH-1 accepted
+  remediation: |
+    Use key-based authentication and disable password logins and direct root
+    login, keep OpenSSH updated, and remove weak algorithms (follow the ssh-audit
+    recommendations).
+
+see_also: [internal-services, r-services]
+sources:
+  - { title: "HackTricks: Pentesting SSH", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-ssh.html" }
+  - { title: "ssh-audit", url: "https://github.com/jtesta/ssh-audit" }
+  - { title: "sshd_config manual", url: "https://man.openbsd.org/sshd_config" }
+
+seo:
+  title: "SSH Enumeration (Port 22): Banner, Auth Methods, ssh-audit"
+  description: "SSH enumeration on port 22: banner and OS version, allowed auth methods, ssh-audit, private keys, credential reuse with nxc and hydra, and sshd_config review."

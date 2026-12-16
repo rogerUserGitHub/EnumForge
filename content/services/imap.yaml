@@ -1,0 +1,346 @@
+id: imap
+name: IMAP
+button: IMAP
+ports:
+  - { port: 143, proto: tcp, default: true, note: "plaintext, STARTTLS optional" }
+  - { port: 993, proto: tcp, note: "IMAPS, implicit TLS" }
+aliases: [imaps, dovecot, courier, cyrus, exchange, mail]
+category: mail
+os: [linux, windows]
+tags: [login, user-enum, download]
+summary: >
+  Reads mailboxes on the server. With a password you can list folders and read
+  every message; certificates and banners leak names and email addresses.
+
+about: |
+  IMAP (Internet Message Access Protocol) lets a mail client read and manage
+  mail that **stays on the server**: folders, flags and messages are all stored
+  there and synced to every client. Dovecot, Courier, Cyrus and Exchange are the
+  usual servers.
+
+  Without credentials, IMAP gives you the banner, the capability list and the
+  TLS certificate, which often name the host, the domain and an administrator's
+  address. With a valid password you can read the user's whole mailbox, and
+  mailboxes are full of credentials, internal hostnames and password-reset mails.
+
+how_it_works: |
+  | | IMAP | POP3 |
+  |---|---|---|
+  | Mail stays | On the server, in folders | Usually downloaded, then deleted |
+  | Folders | Yes (`INBOX`, `Sent`, custom) | No, one inbox |
+  | Ports | **143** plain / STARTTLS, **993** TLS | 110 plain / STARTTLS, 995 TLS |
+  | Commands | Tagged: `a1 LOGIN …` | Untagged: `USER`, `PASS` |
+
+  **Tags.** Every IMAP command starts with a tag you choose (`a1`, `a2` …). The
+  server answers with the same tag and a status, so replies can be matched to
+  commands. Lines starting with `*` are untagged data.
+
+  | Reply | Means |
+  |---|---|
+  | `a1 OK …` | Command succeeded |
+  | `a1 NO …` | Command failed (wrong password, no such folder) |
+  | `a1 BAD …` | Syntax error (usually a missing tag or quote) |
+
+  {{explainer:tls}}
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Version, capabilities and the TLS certificate of both ports in one pass.
+    details: |
+      `imap-capabilities` (part of `-sC`) lists what the server supports.
+      `ssl-cert` prints the certificate subject and SANs: often the internal
+      hostname and the organisation.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{#defaultport}}143,993{{/defaultport}}{{^defaultport}}{{port}}{{/defaultport}} {{target}}{{#outdir}} -oA {{outdir}}/imap{{/outdir}}"
+          - cmd: "sudo nmap -sV -p {{port}} --script imap-capabilities,imap-ntlm-info,ssl-cert {{target}}"
+            note: imap-ntlm-info leaks the Windows hostname and domain on Exchange
+    output: |
+      PORT    STATE SERVICE  VERSION
+      143/tcp open  imap     Dovecot imapd (Ubuntu)
+      |_imap-capabilities: IMAP4rev1 STARTTLS LOGIN-REFERRALS AUTH=PLAINA0001 ID IDLE ENABLE SASL-IR LITERAL+ more
+      993/tcp open  ssl/imap Dovecot imapd (Ubuntu)
+      | ssl-cert: Subject: commonName=mail.example.lab/organizationName=Example Lab/emailAddress=admin@example.lab
+      |                                     ↑ hostname + an email address
+      | Subject Alternative Name: DNS:mail.example.lab
+      | Not valid before: 2025-09-19T19:44:58
+    read_output:
+      - "`commonName` / `Subject Alternative Name` = hostnames → `/etc/hosts`, and fill in the Domain field"
+      - "`emailAddress=admin@example.lab` = a real user and the address format → `users.txt`"
+      - "`STARTTLS` in the capabilities = TLS available on 143; `LOGINDISABLED` = you must upgrade before LOGIN"
+      - "`AUTH=PLAIN` / `AUTH=LOGIN` = password logins accepted"
+
+  - id: banner
+    title: Grab the banner and capabilities by hand
+    why: Plaintext on 143, TLS on 993. Pick the right tool or you will see nothing.
+    details: |
+      On 143, `nc` shows the greeting straight away; on 993 it shows nothing because
+      the server waits for a TLS handshake. Once connected, `a1 CAPABILITY` lists
+      the supported features.
+    tags: [banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} 143"
+            note: plaintext port only
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:993 -quiet"
+            note: IMAPS (implicit TLS)
+          - cmd: "openssl s_client -connect {{target}}:143 -starttls imap -quiet"
+            note: STARTTLS upgrade on 143
+          - cmd: |-
+              a1 CAPABILITY
+              a2 LOGOUT
+            interactive: true
+      - tool: telnet
+        commands:
+          - cmd: "telnet {{target}} 143"
+    output: |
+      * OK [CAPABILITY IMAP4rev1 SASL-IR LOGIN-REFERRALS ID ENABLE IDLE LITERAL+ STARTTLS AUTH=PLAIN] Dovecot (Ubuntu) ready.
+      a1 CAPABILITY
+      * CAPABILITY IMAP4rev1 SASL-IR LOGIN-REFERRALS ID ENABLE IDLE LITERAL+ STARTTLS AUTH=PLAIN
+      a1 OK Pre-login capabilities listed, post-login capabilities have more.
+    read_output:
+      - "`* OK … Dovecot (Ubuntu) ready.` = product (sometimes the version) → `searchsploit`"
+      - "Custom greetings (`* OK mail.example.lab IMAP ready`) give the hostname"
+
+  - id: cert
+    title: Read the certificate
+    why: The subject and SANs name internal hosts; the email address names a user.
+    tags: [banner, user-enum]
+    tools:
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:993 </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName"
+    output: |
+      subject=C=US, O=Example Lab, CN=mail.example.lab, emailAddress=admin@example.lab
+      issuer=C=US, O=Example Lab, CN=mail.example.lab           ← self-signed (subject = issuer)
+      X509v3 Subject Alternative Name:
+          DNS:mail.example.lab, DNS:webmail.example.lab        ← another vhost to try
+    read_output:
+      - "Issuer equal to subject = self-signed (report it)"
+      - "Every `DNS:` name is a hostname to add to `/etc/hosts` and try on the web ports"
+    next:
+      - text: "Found an email address → try it as a username on SMTP (VRFY/RCPT) and on the web login"
+
+  - id: login
+    title: Log in and read the mailbox
+    why: Credentials that work on IMAP give you every message the user keeps on the server.
+    details: |
+      Log in, list the folders, then `SELECT` one and `FETCH` messages. `BODY[]`
+      fetches a whole message; `BODY[HEADER.FIELDS (FROM SUBJECT DATE)]` only the
+      headers, which is faster for a first look at a big folder. Use `EXAMINE`
+      instead of `SELECT` to open a folder read-only, so nothing is marked as read.
+    tags: [login, download]
+    when: [creds]
+    tools:
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:{{port}} -quiet{{#defaultport}} -starttls imap{{/defaultport}}"
+            note: "993 = TLS directly; on 143 the -starttls imap upgrade is added"
+          - cmd: |-
+              a1 LOGIN {{user}} {{pass|imap}}
+              a2 LIST "" "*"
+              a3 STATUS INBOX (MESSAGES UNSEEN)
+              a4 EXAMINE INBOX
+              a5 FETCH 1:* (FLAGS ENVELOPE)
+              a6 FETCH 1 BODY.PEEK[]
+              a7 LOGOUT
+            interactive: true
+            note: "the password is sent as an IMAP quoted string; BODY.PEEK[] reads without marking as read"
+      - tool: curl
+        commands:
+          - cmd: "curl -sk 'imaps://{{target}}:993/' --user {{user}}:{{pass}}"
+            note: list the folders
+          - cmd: "curl -sk 'imaps://{{target}}:993/' --user {{user}}:{{pass}} -X 'STATUS INBOX (MESSAGES)'"
+            note: message count without opening the folder
+          - cmd: "curl -sk 'imaps://{{target}}:993/INBOX' --user {{user}}:{{pass}} -X 'UID SEARCH ALL'"
+            note: "UIDs in INBOX (put any folder name in the URL; spaces → %20)"
+          - cmd: "curl -sk 'imaps://{{target}}:993/INBOX;UID=1' --user {{user}}:{{pass}}"
+            note: "read message UID 1 (don't combine -X with ;UID=)"
+          - cmd: "curl -sk 'imaps://{{target}}:993/INBOX;UID=1;SECTION=HEADER' --user {{user}}:{{pass}}"
+            note: headers only
+          - cmd: "curl -sk 'imaps://{{target}}:993/' --user {{user}}:{{pass}} -v 2>&1 | grep -E '^[<>]'"
+            note: "-v shows the raw IMAP conversation, handy for debugging"
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} 143"
+            note: plaintext only; LOGIN fails if the server sets LOGINDISABLED
+    output: |
+      a1 LOGIN alice "Winter2026!"
+      a1 OK [CAPABILITY IMAP4rev1 …] Logged in                ← valid
+      a2 LIST "" "*"
+      * LIST (\Noselect \HasChildren) "." DEV                ← container only, can't be opened
+      * LIST (\HasNoChildren) "." DEV.DEPARTMENT.INT          ← real folder: open this
+      * LIST (\HasNoChildren) "." INBOX
+      a2 OK List completed (0.001 + 0.000 secs).
+      a3 EXAMINE INBOX
+      * 3 EXISTS                                              ← 3 messages
+      a3 OK [READ-ONLY] Examine completed (0.001 + 0.000 secs).
+    read_output:
+      - "`OK … Logged in` = valid credentials; `NO [AUTHENTICATIONFAILED]` = wrong"
+      - "`* N EXISTS` after SELECT/EXAMINE = the number of messages in that folder"
+      - "`\\Noselect` = only a parent in the tree; open its leaf folders, using the full name from the last column"
+      - "Names with spaces need quotes: `a4 EXAMINE \"Sent Items\"`"
+      - "Check every folder, not just INBOX; then search for `password`, `reset`, `vpn`, `credentials`"
+      - "`FETCH` needs *which* and *what*: `FETCH 1:*` alone is a `BAD` syntax error"
+    warnings:
+      - type: destructive
+        text: "`STORE` (flags, including `\\Deleted`) and `EXPUNGE` change or delete mail. You only need `EXAMINE` and `FETCH`."
+    next:
+      - text: "Passwords in mail → try them on every other service"
+
+  - id: search
+    title: Search the mailbox on the server
+    why: Let the server find the interesting messages instead of reading them all.
+    tags: [download]
+    when: [creds]
+    tools:
+      - tool: openssl
+        commands:
+          - cmd: |-
+              a1 LOGIN {{user}} {{pass|imap}}
+              a2 EXAMINE INBOX
+              a3 SEARCH TEXT "password"
+              a4 SEARCH FROM "admin"
+              a5 SEARCH SINCE 1-Jan-2026
+              a6 FETCH 2 BODY[]
+            interactive: true
+      - tool: curl
+        commands:
+          - cmd: "curl -sk 'imaps://{{target}}:993/INBOX' --user {{user}}:{{pass}} -X 'SEARCH TEXT \"password\"'"
+    output: |
+      a3 SEARCH TEXT "password"
+      * SEARCH 2 3                                            ← messages 2 and 3 match
+      a3 OK Search completed (0.003 + 0.000 secs).
+    read_output:
+      - "`* SEARCH 2 3` = the message numbers that match; `FETCH` them"
+
+  - id: brute
+    title: Brute-force or spray logins
+    why: Mail logins are often tied to system or domain accounts, so a hit here works elsewhere.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{#userlist}}-L {{userlist}}{{/userlist}}{{^userlist}}-l {{user}}{{/userlist}} -e nsr -f -s {{port}}{{^defaultport}} -S{{/defaultport}} {{target}} imap"
+            note: "fast first try: -e n = empty, s = password = username, r = reversed"
+          - cmd: "hydra {{> hydra_creds}} -t 4 -s {{port}}{{^defaultport}} -S{{/defaultport}} {{target}} imap"
+            note: "-S = TLS; it is added when the port is not 143"
+    output: |
+      [143][imap] host: 10.10.10.5   login: alice   password: Winter2026!
+    warnings:
+      - type: lockout
+        text: Mail servers usually authenticate against system or domain accounts. Failed logins count toward their lockout.
+
+reference:
+  - title: IMAP commands
+    columns: [Command, Does]
+    rows:
+      - ["`a1 LOGIN <user> \"<pass>\"`", "Log in (quote passwords with spaces or symbols)"]
+      - ["`a1 CAPABILITY`", "List supported features"]
+      - ["`a1 LIST \"\" \"*\"`", "List all folders"]
+      - ["`a1 LSUB \"\" \"*\"`", "List subscribed folders"]
+      - ["`a1 STATUS INBOX (MESSAGES UNSEEN)`", "Message counts without opening the folder"]
+      - ["`a1 SELECT INBOX`", "Open a folder read-write"]
+      - ["`a1 EXAMINE INBOX`", "Open a folder read-only (nothing marked as read)"]
+      - ["`a1 FETCH 1 BODY[]`", "Fetch a whole message"]
+      - ["`a1 FETCH 1:* (FLAGS)`", "Flags of every message"]
+      - ["`a1 SEARCH TEXT \"x\"`", "Message numbers containing x"]
+      - ["`a1 CREATE` / `DELETE` / `RENAME`", "Manage folders (changes the mailbox)"]
+      - ["`a1 STORE 1 +FLAGS (\\Deleted)`", "Mark for deletion (**destructive**)"]
+      - ["`a1 EXPUNGE`", "Permanently remove deleted messages (**destructive**)"]
+      - ["`a1 CLOSE`", "Close the folder (also expunges!)"]
+      - ["`a1 LOGOUT`", "Leave"]
+  - title: Reply status
+    columns: [Reply, Means]
+    rows:
+      - ["`* …`", "Untagged data (results, capabilities, counts)"]
+      - ["`a1 OK`", "Success"]
+      - ["`a1 NO`", "Failed: wrong password, no such folder, not allowed"]
+      - ["`a1 BAD`", "Syntax error: missing tag, unbalanced quotes"]
+      - ["`+`", "The server waits for more input (literal or SASL)"]
+
+troubleshooting:
+  - symptom: "`nc` to 993 connects but shows nothing"
+    cause: Implicit TLS
+    fix: "`openssl s_client -connect <target>:993 -quiet`"
+  - symptom: "`* BAD Error in IMAP command received by server.`"
+    cause: You forgot the tag
+    fix: "Start every command with a tag: `a1 LOGIN …`"
+  - symptom: "`NO [PRIVACYREQUIRED] Plaintext authentication disallowed`"
+    cause: "The server sets `LOGINDISABLED` on plaintext connections"
+    fix: "Use `-starttls imap` on 143, or port 993"
+  - symptom: "`NO [AUTHENTICATIONFAILED]`"
+    cause: Wrong password, or the username format is wrong
+    fix: "Try `alice`, `alice@example.lab` and `EXAMPLE\\alice`"
+  - symptom: Login with a quote or space in the password fails
+    cause: The password is not quoted for IMAP
+    fix: The tool quotes it for you in the LOGIN line; type it the same way by hand
+  - symptom: "`SELECT` fails on a listed folder"
+    cause: "The folder is `\\Noselect` (a container)"
+    fix: Open its child folder
+  - symptom: "curl `(5) Unsupported proxy syntax`"
+    cause: "Lowercase `-x` is the proxy option"
+    fix: "Use capital `-X`"
+  - symptom: "curl `(21) Quote command returned error`"
+    cause: The command needs a folder, or the server rejected it
+    fix: Put the folder in the URL
+  - symptom: "curl `(78) Remote file not found`"
+    cause: No message with that UID in that folder
+    fix: "`UID SEARCH ALL` in the right folder first"
+  - symptom: curl reports `certificate verify failed`
+    cause: Self-signed certificate
+    fix: "Add `-k`"
+
+config_review:
+  file: /etc/dovecot/dovecot.conf
+  read: "doveconf -n"
+  intro: |
+    Dovecot is the usual IMAP/POP3 server on Linux. `doveconf -n` prints only the
+    settings that differ from the defaults; the files live in
+    `/etc/dovecot/conf.d/` (`10-auth.conf`, `10-logging.conf`, `10-ssl.conf`).
+  rows:
+    - setting: "auth_debug = yes"
+      why: Logs every authentication step
+    - setting: "auth_debug_passwords = yes"
+      why: Logs the submitted passwords themselves; read the mail log
+    - setting: "auth_verbose = yes / auth_verbose_passwords = yes"
+      why: Logs failed logins, optionally with the password tried
+    - setting: "auth_anonymous_username = anonymous"
+      why: Username used for the ANONYMOUS SASL mechanism
+    - setting: "disable_plaintext_auth = no"
+      why: Passwords accepted over unencrypted connections
+    - setting: "ssl = no"
+      why: No TLS at all
+    - setting: "passdb { driver = passwd-file … }"
+      why: Points to a password file; read it
+
+report:
+  findings:
+    - Plaintext authentication allowed without TLS
+    - Self-signed or expired certificate
+    - Internal hostnames and email addresses disclosed in the certificate
+    - Sensitive data (credentials) stored in mailboxes
+    - Weak password on a mail account
+  remediation: |
+    Require TLS for authentication (`disable_plaintext_auth = yes`, or only offer
+    993), use a certificate from a trusted CA, enforce strong passwords and MFA for
+    mail, and remove credentials from mailboxes (they belong in a password manager).
+
+see_also: [pop3, smtp]
+sources:
+  - { title: "HackTricks: Pentesting IMAP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-imap.html" }
+  - { title: "RFC 9051: IMAP4rev2", url: "https://www.rfc-editor.org/rfc/rfc9051" }
+  - { title: "Dovecot documentation", url: "https://doc.dovecot.org/" }
+
+seo:
+  title: "IMAP Enumeration (Port 143, 993): openssl, LOGIN, FETCH, curl"
+  description: "IMAP enumeration on port 143 and 993: capabilities, openssl s_client, LOGIN, LIST and FETCH by hand, read every folder with curl, hydra, and Dovecot config."

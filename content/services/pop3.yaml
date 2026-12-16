@@ -1,0 +1,224 @@
+id: pop3
+name: POP3
+button: POP3
+ports:
+  - { port: 110, proto: tcp, default: true, note: "plaintext, STLS optional" }
+  - { port: 995, proto: tcp, note: "POP3S, implicit TLS" }
+aliases: [pop3s, pop, dovecot, mail]
+category: mail
+os: [linux, windows]
+tags: [login, download]
+summary: >
+  Downloads the inbox. With a password you read every message in it; folders
+  are only reachable over IMAP.
+
+about: |
+  POP3 is the simpler way to **read** mail: it lists the messages in the
+  **inbox** and downloads them. There are no folders, so a POP3 session that
+  shows zero messages does **not** mean the mailbox is empty: mail in other
+  folders is only reachable over IMAP.
+
+  Without credentials it gives you a banner, the capability list and the TLS
+  certificate (hostname, organisation, often an email address). With a password
+  you can read the user's inbox, which often holds passwords, reset links and
+  internal hostnames.
+
+how_it_works: |
+  **No tags** (unlike IMAP). Replies start with `+OK` (worked) or `-ERR`
+  (failed).
+
+  **`-quiet` matters for POP3.** Without it, openssl treats a line starting with
+  `Q` as "quit" and `R` as "renegotiate", so `QUIT` and `RETR 1` never reach the
+  server.
+
+  | Port | Service | TLS from the start? |
+  |---|---|---|
+  | **110** | POP3 | No; may offer `STLS` |
+  | **995** | POP3S | Yes |
+
+  {{explainer:tls}}
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Software, capabilities and the certificate of both ports.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{#defaultport}}110,995{{/defaultport}}{{^defaultport}}{{port}}{{/defaultport}} {{target}}{{#outdir}} -oA {{outdir}}/pop3{{/outdir}}"
+    output: |
+      110/tcp open  pop3     Dovecot pop3d
+      |_pop3-capabilities: USER CAPA UIDL SASL(PLAIN) TOP PIPELINING STLS RESP-CODES AUTH-RESP-CODE
+      995/tcp open  ssl/pop3 Dovecot pop3d
+      | ssl-cert: Subject: commonName=mail1.example.lab/organizationName=Example Lab
+    read_output:
+      - "`USER` = plain username/password login supported"
+      - "`STLS` = TLS upgrade available on 110"
+      - "`commonName` = hostname → `/etc/hosts`; organisation → password guesses (`ExampleLab2026!`)"
+
+  - id: banner
+    title: Connect by hand
+    why: nc for 110, openssl for 995 (or STLS on 110). The banner may hold custom text.
+    details: |
+      There is no prompt: after the `+OK` banner the server just waits. Type
+      `CAPA` to list capabilities.
+    tags: [banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} 110"
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:995 -quiet"
+            note: POP3S
+          - cmd: "openssl s_client -connect {{target}}:110 -starttls pop3 -quiet"
+            note: STLS upgrade on 110
+          - cmd: "openssl s_client -connect {{target}}:995 </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer"
+            note: the full certificate subject, including emailAddress
+          - cmd: |-
+              CAPA
+              QUIT
+            interactive: true
+    output: |
+      +OK Dovecot (Ubuntu) ready.
+      CAPA
+      +OK
+      CAPA
+      TOP
+      UIDL
+      USER
+      STLS
+      .
+    read_output:
+      - "`emailAddress=` in the certificate = a valid username and the domain"
+
+  - id: login
+    title: Log in and read the inbox
+    why: USER, PASS, then list and read. TOP reads headers only.
+    tags: [login, download]
+    when: [creds]
+    tools:
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:{{port}} -quiet{{#defaultport}} -starttls pop3{{/defaultport}}"
+            note: "995 = TLS directly; on 110 the STLS upgrade is added"
+          - cmd: |-
+              USER {{user}}
+              PASS {{pass}}
+              STAT
+              LIST
+              TOP 1 0
+              RETR 1
+              QUIT
+            interactive: true
+      - tool: curl
+        commands:
+          - cmd: "curl -sk 'pop3s://{{target}}:995/' --user {{user}}:{{pass}}"
+            note: list messages (number + size)
+          - cmd: "curl -sk 'pop3s://{{target}}:995/1' --user {{user}}:{{pass}}"
+            note: read message 1
+          - cmd: "curl -sk 'pop3s://{{target}}:995/' --user {{user}}:{{pass}} -X 'TOP 1 0'"
+            note: headers of message 1
+          - cmd: "curl -sk -v 'pop3s://{{target}}:995/' --user {{user}}:{{pass}} 2>&1 | grep '^< '"
+            note: banner and raw replies
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} 110"
+            note: plaintext only
+    output: |
+      USER alice
+      +OK
+      PASS Winter2026!
+      +OK Logged in.                       ← valid
+      STAT
+      +OK 1 3661                           ← 1 message, 3661 bytes
+      RETR 1
+      +OK 3661 octets
+      From: admin@example.lab …
+    read_output:
+      - "`+OK 0 0` after STAT = empty inbox; check the other folders over IMAP"
+      - "`-ERR [AUTH] Authentication failed.` = wrong password"
+    tables:
+      - columns: [Command, Does]
+        rows:
+          - ["`STAT`", "Message count + total size"]
+          - ["`LIST`", "Each message's number and size"]
+          - ["`UIDL`", "Each message's unique ID"]
+          - ["`TOP 1 0`", "Headers only of message 1 (`TOP 1 10` = + first 10 lines)"]
+          - ["`RETR 1`", "Message 1 in full"]
+          - ["`RSET`", "Undo any DELE in this session"]
+    warnings:
+      - type: destructive
+        text: "`DELE` marks mail for deletion; it is removed when you `QUIT`. Don't use it."
+    next:
+      - text: "Inbox empty or thin? Read the other folders over IMAP"
+        service: imap
+
+  - id: brute
+    title: Brute-force or spray
+    why: "Try the obvious first: empty password, password = username."
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{#userlist}}-L {{userlist}}{{/userlist}}{{^userlist}}-l {{user}}{{/userlist}} -e nsr -f pop3{{^defaultport}}s{{/defaultport}}://{{target}}"
+            note: "-e n: empty · s: password = username · r: reversed"
+          - cmd: "hydra {{> hydra_creds}} -f pop3{{^defaultport}}s{{/defaultport}}://{{target}}"
+    warnings:
+      - type: lockout
+        text: Mail accounts are usually system or domain accounts; failed logins count toward lockout.
+
+troubleshooting:
+  - symptom: "`nc` on 995 shows nothing"
+    cause: Implicit TLS
+    fix: "`openssl s_client -connect <target>:995 -quiet`"
+  - symptom: "`QUIT` closes openssl, `RETR` does nothing"
+    cause: openssl ate a line starting with Q or R
+    fix: "Add `-quiet`"
+  - symptom: "`-ERR Plaintext authentication disallowed`"
+    cause: Logging in on 110 without TLS
+    fix: "`-starttls pop3`, or use 995"
+  - symptom: "`+OK 0 0`"
+    cause: The inbox is empty
+    fix: Check the other folders over IMAP
+  - symptom: Commands seem ignored
+    cause: The server wants CRLF line endings
+    fix: "Add `-crlf` (openssl) or `-C` (nc)"
+
+config_review:
+  file: /etc/dovecot/dovecot.conf
+  read: "doveconf -n; grep -ri pass /var/log/mail.log /var/log/dovecot* 2>/dev/null | head"
+  intro: |
+    Dovecot serves both POP3 and IMAP. Mail lives in `/var/mail/<user>` or
+    `~/Maildir/`.
+  rows:
+    - setting: "auth_debug_passwords = yes / auth_verbose_passwords = …"
+      why: Passwords written to the log
+    - setting: "auth_debug / auth_verbose"
+      why: Verbose auth logging (usernames, failure reasons)
+    - setting: "auth_anonymous_username"
+      why: Anonymous (SASL ANONYMOUS) login configured
+    - setting: "disable_plaintext_auth = no"
+      why: Passwords accepted over unencrypted 110, so they can be sniffed
+
+report:
+  findings:
+    - Plaintext authentication on 110
+    - Weak or guessable mail passwords
+    - Sensitive data stored in mailboxes
+  remediation: |
+    Offer only POP3S (995) or require STLS before login, enforce strong
+    passwords, and keep credentials out of mail.
+
+see_also: [imap, smtp]
+sources:
+  - { title: "HackTricks: Pentesting POP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-pop.html" }
+  - { title: "RFC 1939: POP3", url: "https://www.rfc-editor.org/rfc/rfc1939" }
+
+seo:
+  title: "POP3 Enumeration (Port 110, 995): openssl, USER/PASS, curl"
+  description: "POP3 enumeration on port 110 and 995: capabilities, TLS certificate, connect with openssl s_client, log in with USER and PASS, read mail with curl, hydra."

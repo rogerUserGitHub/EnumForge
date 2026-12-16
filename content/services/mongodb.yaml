@@ -1,0 +1,113 @@
+id: mongodb
+name: MongoDB
+button: MongoDB
+ports:
+  - { port: 27017, proto: tcp, default: true }
+aliases: [mongo, mongosh, nosql]
+category: db
+os: [linux, windows]
+tags: [login, download]
+summary: >
+  Document database. Older installs and many containers accept connections
+  without a login; list databases, collections and documents.
+
+about: |
+  MongoDB stores JSON-like documents in collections. Authentication is **off by
+  default** on older versions and in many container images, so a reachable
+  27017 often means every database is readable.
+
+how_it_works: |
+  `mongosh` is the current shell; older Kali has `mongo` (switch it in
+  preferences). Databases hold collections; collections hold documents.
+  `admin` holds the users; `config` and `local` are internal.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Version, and whether it lists databases without a login.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p {{port}} --script mongodb-info,mongodb-databases {{target}}{{#outdir}} -oA {{outdir}}/mongodb{{/outdir}}"
+    output: |
+      27017/tcp open  mongodb  MongoDB 4.4.29
+      | mongodb-databases:
+      |   databases
+      |     0
+      |       name = admin
+      |     1
+      |_      name = app                 ← readable without a login
+    read_output:
+      - "`mongodb-databases` with names = no authentication"
+
+  - id: connect
+    title: Connect and read
+    why: Databases, collections, then the documents.
+    tags: [login, download, anon]
+    tools:
+      - tool: mongosh
+        commands:
+          - cmd: "{{tool.mongo}} mongodb://{{target}}:{{port}}/{{#creds}} --username {{user}} --password {{pass}} --authenticationDatabase admin{{/creds}}"
+          - cmd: |-
+              show dbs
+              use {{?db}}
+              show collections
+              db.{{?collection}}.find().limit(20)
+              db.{{?collection}}.countDocuments()
+            interactive: true
+            prompt: '>'
+    output: |
+      test> show dbs
+      admin   40.00 KiB
+      app     72.00 KiB          ← custom database
+      config  12.00 KiB
+      local   72.00 KiB
+    read_output:
+      - "`MongoServerError: command listDatabases requires authentication` = a login is needed"
+      - "In `admin`, `db.system.users.find()` shows users and SCRAM hashes (with rights)"
+
+  - id: brute
+    title: Brute-force
+    why: When authentication is on.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script mongodb-brute {{target}}"
+
+troubleshooting:
+  - symptom: "`mongosh: command not found`"
+    cause: Older Kali ships the legacy shell
+    fix: "Use `mongo` (preferences), or install mongosh"
+  - symptom: "Server too old for mongosh"
+    cause: mongosh supports MongoDB 4.2 and newer
+    fix: Use the legacy `mongo` client
+
+config_review:
+  file: /etc/mongod.conf
+  read: "grep -Ev '^#|^$' /etc/mongod.conf"
+  rows:
+    - setting: "security.authorization: disabled (or missing)"
+      why: No login needed
+    - setting: "net.bindIp: 0.0.0.0"
+      why: Reachable from the network
+
+report:
+  findings:
+    - MongoDB reachable without authentication
+    - Sensitive data in collections
+  remediation: |
+    Enable `security.authorization`, bind to localhost or internal interfaces,
+    and firewall 27017.
+
+see_also: [redis, mysql]
+sources:
+  - { title: "HackTricks: Pentesting MongoDB", url: "https://book.hacktricks.wiki/en/network-services-pentesting/27017-27018-pentesting-mongodb.html" }
+
+seo:
+  title: "MongoDB Enumeration (Port 27017): No-Auth Access, mongosh"
+  description: "MongoDB enumeration on port 27017: nmap mongodb scripts, unauthenticated access, list databases and collections with mongosh, and read documents."

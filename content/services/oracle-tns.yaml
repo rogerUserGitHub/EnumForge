@@ -1,0 +1,210 @@
+id: oracle-tns
+name: Oracle TNS
+button: Oracle
+ports:
+  - { port: 1521, proto: tcp, default: true }
+aliases: [oracle, tns, odat, sqlplus, sid]
+category: db
+os: [linux, windows]
+tags: [login, download, upload]
+summary: >
+  Oracle's listener. Find the SID, guess default accounts with ODAT, log in with
+  sqlplus, and always try "as sysdba".
+
+about: |
+  Oracle Database is a large commercial database, common in finance,
+  healthcare and retail. **TNS** is its network protocol, and the **TNS
+  listener** on 1521 is the front door that hands connections to the right
+  database.
+
+  The order is always: **find the SID → find credentials → connect.** Default
+  demo and monitoring accounts are still found surprisingly often, and an
+  ordinary account that may log in **as sysdba** is full admin.
+
+how_it_works: |
+  | Term | Meaning | Example |
+  |---|---|---|
+  | **SID** | Name of one database instance. A wrong SID = no connection | `XE`, `ORCL` |
+  | **Service name** | Newer naming (12c+, pluggable databases); used like a SID | `orcl`, `PDB1` |
+
+  **Tools.** ODAT finds SIDs, guesses passwords and uploads files; sqlplus is
+  Oracle's own client. On Kali: `sudo apt install odat
+  oracle-instantclient-sqlplus`. From GitHub, ODAT runs as `./odat.py` from
+  its folder (switch this in preferences); the arguments are the same.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: The listener version.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p {{port}} --open {{target}}{{#outdir}} -oA {{outdir}}/oracle{{/outdir}}"
+    output: |
+      1521/tcp open  oracle-tns  Oracle TNS listener 11.2.0.2.0 (unauthorized)
+    read_output:
+      - "`11.2.0.2.0` = Oracle 11g → `searchsploit oracle 11.2`"
+      - "`(unauthorized)` only means the listener refused nmap's status query; you can still connect"
+
+  - id: sid
+    title: Find the SID
+    why: Nothing connects without it.
+    tags: [anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} -sV --script oracle-sid-brute {{target}}"
+            note: guesses common SIDs (about a minute)
+      - tool: odat
+        commands:
+          - cmd: "{{tool.odat}} sidguesser -s {{target}} -p {{port}}"
+    output: |
+      | oracle-sid-brute:
+      |_  XE                       ← the SID
+    read_output:
+      - "Common SIDs to try by hand: `XE`, `ORCL`, `ORACLE`, `PROD`, `DEV`"
+
+  - id: passwords
+    title: Find credentials
+    why: ODAT tries Oracle's built-in default accounts against the SID.
+    tags: [brute, anon]
+    when: [anon]
+    tools:
+      - tool: odat
+        commands:
+          - cmd: "{{tool.odat}} passwordguesser -s {{target}} -p {{port}} -d {{?sid}}"
+    tables:
+      - title: Default accounts still found
+        columns: [User / password, Notes]
+        rows:
+          - ["`scott` / `tiger`", "Old demo account"]
+          - ["`sys` / `change_on_install`", "Oracle 9 default"]
+          - ["`system` / `manager`, `system` / `oracle`", "Common admin defaults"]
+          - ["`dbsnmp` / `dbsnmp`", "Monitoring account"]
+    output: |
+      [!] Notice: 'mdsys' account is locked, so skipping this username for password
+      [+] Valid credentials found: scott/tiger. Continue...
+    read_output:
+      - "ODAT skips locked accounts, which saves you lockouts"
+    warnings:
+      - type: oscp
+        text: "`odat all` runs every module, including ones that exploit for you. Run the specific modules you need."
+
+  - id: connect
+    title: Connect with sqlplus
+    why: "user/password@host/SID. Always try as sysdba as well."
+    tags: [login]
+    when: [creds]
+    tools:
+      - tool: sqlplus
+        commands:
+          - cmd: "sqlplus {{user}}/{{pass}}@{{target}}:{{port}}/{{?sid}}"
+          - cmd: "sqlplus {{user}}/{{pass}}@{{target}}:{{port}}/{{?sid}} as sysdba"
+            note: database admin role; a misconfiguration worth trying with every account
+    tables:
+      - columns: [Message, Means]
+        rows:
+          - ["`Connected to: Oracle Database 11g …`", "You're in"]
+          - ["`ORA-28002: the password will expire …`", "Only a warning; still connected"]
+          - ["`ORA-01017: invalid username/password`", "Wrong credentials"]
+          - ["`ORA-12505` / `ORA-12514`", "Wrong SID or service name"]
+          - ["`ORA-28000: the account is locked`", "Try another account"]
+    warnings:
+      - type: info
+        text: "A password with `@` or `/` breaks the connect string. Run `sqlplus /nolog` and then `connect user/\"p@ss\"@host:1521/SID`."
+
+  - id: enum
+    title: Look around
+    why: Version, my roles, every account and the non-Oracle tables.
+    details: |
+      `dual` is a built-in one-row table: Oracle needs a `FROM` in every
+      `SELECT`. `DBA` in `user_role_privs` = full database admin.
+    tags: [login, download]
+    when: [creds]
+    tools:
+      - tool: sqlplus
+        commands:
+          - cmd: |-
+              SELECT * FROM v$version;
+              SELECT user FROM dual;
+              SELECT * FROM user_role_privs;
+              SELECT * FROM session_privs;
+              SELECT username FROM all_users;
+              SELECT owner, table_name FROM all_tables WHERE owner NOT IN ('SYS','SYSTEM','XDB','MDSYS','CTXSYS','OUTLN');
+              SELECT name, password, spare4 FROM sys.user$ WHERE password IS NOT NULL OR spare4 IS NOT NULL;
+            interactive: true
+            prompt: 'SQL>'
+    tables:
+      - title: Hashes from sys.user$ (admin only)
+        columns: [Column, Hash, hashcat]
+        rows:
+          - ["`password` (16 hex)", "Old DES-based (10g and older; still stored on 11g)", "`-m 3100`, format `HASH:USERNAME`"]
+          - ["`spare4` (`S:…`)", "Oracle 11g SHA-1", "`-m 112`"]
+
+  - id: upload
+    title: "Admin? Upload a file to the web root"
+    why: If the database host also runs a web server, UTL_FILE can write into its web root.
+    details: |
+      Default web roots: `/var/www/html` (Linux), `C:\inetpub\wwwroot` (IIS).
+      Upload a harmless file first: antivirus reacts to web-shell content, and
+      you want to know the path works before you trip it.
+    tags: [upload]
+    when: [creds]
+    tools:
+      - tool: odat
+        commands:
+          - cmd: "echo 'authorized security test' > eftest.txt"
+          - cmd: "{{tool.odat}} utlfile -s {{target}} -p {{port}} -d {{?sid}} -U {{user}} -P {{pass}} --sysdba --putFile 'C:\\inetpub\\wwwroot' eftest.txt ./eftest.txt"
+            note: "Linux: --putFile /var/www/html eftest.txt ./eftest.txt"
+          - cmd: "curl -s http://{{target}}/eftest.txt"
+    warnings:
+      - type: info
+        text: Note every file you write, for cleanup and the report.
+
+troubleshooting:
+  - symptom: "`sqlplus: error while loading shared libraries: libsqlplus.so`"
+    cause: The loader doesn't know Oracle's library folder
+    fix: "`ls /usr/lib/oracle/`, then `echo /usr/lib/oracle/<ver>/client64/lib | sudo tee /etc/ld.so.conf.d/oracle.conf && sudo ldconfig`"
+  - symptom: "`pip3 install` refuses (externally-managed-environment)"
+    cause: Kali protects the system Python
+    fix: "Use the Kali package, a venv, or `--break-system-packages`"
+  - symptom: "`ORA-12505` / `ORA-12514`"
+    cause: Wrong SID or service name
+    fix: Go back to the SID step
+
+config_review:
+  file: "$ORACLE_HOME/network/admin/"
+  read: "find / -name tnsnames.ora -o -name listener.ora 2>/dev/null | xargs grep -iH 'host\\|sid\\|service_name\\|pass'"
+  intro: |
+    `tnsnames.ora` (client side) maps service names to host and port: new
+    database hosts and SIDs, and sometimes `USER`/`PASSWORD` fields.
+    `listener.ora` (server side) lists the SIDs the listener serves.
+  rows:
+    - setting: "tnsnames.ora HOST / PORT / SERVICE_NAME"
+      why: Other database hosts and what to put after the /
+    - setting: "tnsnames.ora PASSWORD"
+      why: Credentials in cleartext
+    - setting: "listener.ora SID_NAME"
+      why: Which SIDs exist
+
+report:
+  findings:
+    - Default accounts (scott/tiger, dbsnmp/dbsnmp)
+    - Ordinary users allowed to log in as SYSDBA
+    - Database account able to write into the web root
+    - Unpatched Oracle version
+  remediation: |
+    Lock or remove default accounts, restrict SYSDBA, revoke UTL_FILE from
+    accounts that don't need it, patch, and limit access to 1521.
+
+see_also: [mssql, mysql]
+sources:
+  - { title: "ODAT", url: "https://github.com/quentinhardy/odat" }
+  - { title: "HackTricks: Pentesting Oracle TNS listener", url: "https://book.hacktricks.wiki/en/network-services-pentesting/1521-1522-1529-pentesting-oracle-listener.html" }
+
+seo:
+  title: "Oracle TNS Enumeration (Port 1521): SID, ODAT, sqlplus"
+  description: "Oracle TNS enumeration on port 1521: guess the SID, find default accounts with ODAT, log in with sqlplus as sysdba, dump sys.user$ hashes, upload files."

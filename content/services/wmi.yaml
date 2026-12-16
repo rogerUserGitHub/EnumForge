@@ -1,0 +1,126 @@
+id: wmi
+name: WMI
+button: WMI
+ports:
+  - { port: 135, proto: tcp, default: true, note: "RPC endpoint mapper, then a random high port" }
+aliases: [msrpc, dcom, wmiexec, epmap, rpc-135]
+category: remote
+os: [windows]
+tags: [login, rce]
+summary: >
+  Windows Management Instrumentation over DCOM. With local admin credentials or
+  a hash, it runs commands remotely.
+
+about: |
+  Windows Management Instrumentation reads and changes almost every Windows
+  setting, and it can **start processes**. With administrator credentials (or an
+  NT hash) it runs commands remotely, and Impacket's `wmiexec` turns that into a
+  semi-interactive shell that leaves less behind than psexec.
+
+  The connection starts on **TCP 135** (the RPC endpoint mapper) and then moves
+  to a **random high port**; `wmiexec` also reads command output over SMB (445).
+
+how_it_works: |
+  | Message | Means |
+  |---|---|
+  | `(Pwn3d!)` in nxc | Local admin: commands will run |
+  | `rpc_s_access_denied` | Valid credentials, but **not** local admin |
+
+  A normal user can authenticate over WMI (nxc shows `[+]`) but can't start a
+  process or write to `ADMIN$`.
+
+  **UAC remote restrictions:** a local admin account other than the built-in
+  Administrator (RID 500) gets a filtered, non-admin token on remote logons
+  (`LocalAccountTokenFilterPolicy=0`, the default). The built-in Administrator
+  and domain admins are not affected.
+
+  Without credentials, port 135 still lists RPC endpoints (`rpcdump`), which
+  shows services such as the print spooler.
+
+auth_modes: [anon, creds, hash]
+
+steps:
+  - id: rpcdump
+    title: List RPC endpoints
+    why: Without credentials, the endpoint mapper shows which RPC services run.
+    tags: [scan, anon]
+    tools:
+      - tool: impacket
+        commands:
+          - cmd: "{{tool.impacket.rpcdump}} {{target}} | grep -E 'Protocol|Provider' | sort -u"
+          - cmd: "{{tool.impacket.rpcdump}} {{target}} | grep -A2 -E 'MS-RPRN|MS-PAR'"
+            note: print spooler reachable (relay / coercion target)
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p 135 --script msrpc-enum {{target}}"
+    output: |
+      Protocol: [MS-RPRN]: Print System Remote Protocol     ← spooler running
+      Provider: spoolsv.exe
+    read_output:
+      - "`MS-RPRN` / `MS-PAR` = the print spooler is reachable (report it on servers and DCs)"
+
+  - id: test
+    title: Test the credentials
+    why: "`(Pwn3d!)` = local admin: commands will run."
+    tags: [login]
+    when: [creds, hash]
+    tools:
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} wmi {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}}"
+            cidr: true
+          - cmd: "{{tool.nxc}} wmi {{target}} {{> nxc_creds}} -x whoami"
+            note: run one command
+    read_output:
+      - "`[+]` without `(Pwn3d!)` = valid, not admin; `rpc_s_access_denied` when you try to run something"
+
+  - id: exec
+    title: Run commands with wmiexec
+    why: A semi-interactive shell as your user, quieter than psexec.
+    tags: [login]
+    when: [creds, hash]
+    tools:
+      - tool: impacket
+        commands:
+          - cmd: "{{tool.impacket.wmiexec}} {{> impacket_target}} hostname"
+            note: one command
+          - cmd: "{{tool.impacket.wmiexec}} {{> impacket_target}}"
+            note: semi-interactive shell
+    output: |
+      Impacket v0.12.0 - Copyright Fortra, LLC and its affiliated companies
+      [*] SMBv3.0 dialect used
+      [!] Launching semi-interactive shell - Careful what you execute
+      C:\>whoami
+      example\alice
+    read_output:
+      - "`rpc_s_access_denied` = not admin (see How it works for UAC restrictions)"
+      - "Each command starts a new `cmd.exe`, so `cd` does not persist between commands in older versions"
+
+troubleshooting:
+  - symptom: "`rpc_s_access_denied`"
+    cause: Valid credentials, not local admin (or UAC remote restrictions)
+    fix: Try the built-in Administrator or a domain admin; or WinRM / RDP for non-admin access
+  - symptom: Hangs after connecting
+    cause: The random high port is filtered
+    fix: "Use `-com-version 5.6` or try smbexec / WinRM instead"
+  - symptom: "`STATUS_LOGON_FAILURE`"
+    cause: Wrong credentials or domain
+    fix: "Check `DOMAIN/user`; use `./user` for a local account"
+
+report:
+  findings:
+    - Remote command execution via WMI with obtained credentials
+    - Print spooler exposed on servers
+  remediation: |
+    Restrict DCOM/WMI to administration hosts with the Windows firewall, keep
+    local admin passwords unique (LAPS), and disable the print spooler where it
+    isn't needed.
+
+see_also: [winrm, rdp, smb]
+sources:
+  - { title: "HackTricks: Pentesting MSRPC", url: "https://book.hacktricks.wiki/en/network-services-pentesting/135-pentesting-msrpc.html" }
+  - { title: "Impacket", url: "https://github.com/fortra/impacket" }
+
+seo:
+  title: "WMI Enumeration (Port 135): wmiexec, nxc wmi, Remote Commands"
+  description: "WMI enumeration on port 135: check credentials with nxc wmi, run commands with impacket wmiexec, and query the host remotely with admin credentials or a hash."

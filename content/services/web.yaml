@@ -1,0 +1,197 @@
+id: web
+name: Web (HTTP/S)
+button: Web
+ports:
+  - { port: 80, proto: tcp, default: true }
+  - { port: 443, proto: tcp, note: "HTTPS" }
+  - { port: 8080, proto: tcp, note: "alternative / proxies / Tomcat" }
+  - { port: 8443, proto: tcp, note: "alternative HTTPS" }
+aliases: [http, https, apache, nginx, iis, tomcat, gobuster, ffuf, nikto, vhost]
+category: web
+os: [linux, windows]
+tags: [banner, info]
+summary: >
+  The largest attack surface. Manual checks first (headers, robots.txt,
+  source), then vhosts, then directory brute force and a vulnerability sweep.
+
+about: |
+  Most boxes have a web server, and it usually has the largest attack surface.
+  This page covers **enumeration**: what runs, which hostnames and paths exist,
+  and which versions are outdated. Testing the application itself (injection,
+  authentication, file upload) is a subject of its own.
+
+  Work from quiet to loud: **manual checks** (fast, almost no noise, often the
+  answer), **vhosts**, **directory brute force**, then a **vulnerability
+  sweep** in the background.
+
+how_it_works: |
+  **Pick brute-force extensions to match the stack** (from headers or
+  whatweb):
+
+  | Stack | `-x` extensions |
+  |---|---|
+  | Linux / Apache / PHP | `php,html,txt,bak,zip,old,conf,env,log,sql` |
+  | Windows / IIS | `asp,aspx,html,txt,bak,zip,config,old` |
+  | Java / Tomcat | `jsp,jspx,html,txt,bak,zip,xml,war` |
+  | Unknown / stuck | add `json,ini,cfg,py,rb,xml` (slower) |
+
+  **Virtual hosts.** One web server can serve different sites by the `Host:`
+  header. A redirect to a hostname, a certificate name, or DNS results are the
+  cue: add the names to `/etc/hosts` and fuzz for more.
+
+  {{explainer:hosts}}
+
+auth_modes: [anon]
+
+steps:
+  - id: manual
+    title: Manual checks
+    why: Headers, robots.txt, sitemap, methods and the generator tag. Fast and quiet.
+    tags: [banner, anon]
+    tools:
+      - tool: curl
+        commands:
+          - cmd: "curl -skIL {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/"
+            note: headers of every redirect hop
+          - cmd: "curl -sk {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/robots.txt"
+          - cmd: "curl -sk {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/sitemap.xml"
+          - cmd: "curl -sk -i -X OPTIONS {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/"
+            note: allowed methods; PUT = maybe WebDAV upload
+          - cmd: "curl -sk {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/ | grep -i '<meta name=\"generator\"'"
+            note: CMS and version
+      - tool: whatweb
+        commands:
+          - cmd: "whatweb -v {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}"
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:{{port}} </dev/null 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName"
+            note: HTTPS only; certificate names = more vhosts
+    tables:
+      - title: Headers worth reading
+        columns: [Header, Tells you]
+        rows:
+          - ["`Server: Apache/2.4.49`", "Server + version → searchsploit"]
+          - ["`X-Powered-By: PHP/7.2.0`", "Language → brute-force extensions"]
+          - ["`Set-Cookie: PHPSESSID` / `JSESSIONID` / `ASP.NET_SessionId`", "Backend: PHP / Java / .NET"]
+          - ["`X-Redirect-By: WordPress`, `Link: <…/wp-json/>`", "WordPress; `/wp-json/wp/v2/users` often lists users"]
+          - ["`Location:` to a hostname", "The domain → /etc/hosts + vhost fuzzing"]
+    output: |
+      HTTP/1.1 301 Moved Permanently
+      Location: http://app.example.lab/           ← hostname → /etc/hosts
+      HTTP/1.1 200 OK
+      Server: Apache/2.4.41 (Ubuntu)             ← version → searchsploit
+      Set-Cookie: PHPSESSID=…                     ← PHP
+    read_output:
+      - "Every `Disallow:` in robots.txt is worth opening by hand"
+      - "Read the page source too: comments, linked .js files, hidden fields, version strings"
+      - "Login page? Try the product's documented default credentials"
+
+  - id: vhosts
+    title: Fuzz virtual hosts
+    why: Other sites on the same server, chosen by the Host header.
+    details: |
+      Put the domain in the Domain field and in `/etc/hosts` first (IP only, no
+      port in that file). **Filter the default page**: `-ac` lets ffuf work it
+      out; with gobuster use `--exclude-length <size>`. Hits with a different
+      size or status are the real ones. Fuzz every web port: each can have its
+      own vhosts.
+    tags: [brute, anon]
+    tools:
+      - tool: ffuf
+        commands:
+          - cmd: "ffuf -w {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt:FUZZ -u {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/ -H 'Host: FUZZ.{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}}' -ac"
+      - tool: gobuster
+        commands:
+          - cmd: "gobuster vhost -u {{scheme}}://{{domain}}{{^defaultport}}:{{port}}{{/defaultport}} -w {{seclists}}/Discovery/DNS/subdomains-top1million-5000.txt --append-domain -t 50 -k"
+            note: "-u must be the domain (from /etc/hosts), not the IP"
+    output: |
+      forum                   [Status: 200, Size: 1043, Words: 71, Lines: 32]   ← forum.example.lab
+    read_output:
+      - "Every word a hit = default page not filtered"
+      - "Hits → `/etc/hosts` (same IP), then browse each one"
+
+  - id: dirs
+    title: Directory and file brute force
+    why: Paths that aren't linked anywhere.
+    tags: [brute, anon]
+    tools:
+      - tool: gobuster
+        commands:
+          - cmd: "gobuster dir -u {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}} -w {{seclists}}/Discovery/Web-Content/common.txt -x php,html,txt,bak,zip,old,conf,env,log,sql -t 50 -k -o gobuster.txt"
+      - tool: feroxbuster
+        commands:
+          - cmd: "feroxbuster -u {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}} -w {{seclists}}/Discovery/Web-Content/raft-medium-directories.txt -k"
+            note: recursive
+      - tool: ffuf
+        commands:
+          - cmd: "ffuf -w {{seclists}}/Discovery/Web-Content/raft-medium-directories.txt:FUZZ -u {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}/FUZZ -ac"
+    output: |
+      /admin                (Status: 301) [Size: 312] [--> http://10.10.10.5/admin/]
+      /backup.zip           (Status: 200) [Size: 48211]        ← download it
+      /server-status        (Status: 403) [Size: 277]
+    read_output:
+      - "Found a folder? Brute-force inside it, with extensions"
+      - "`403` still means it exists"
+
+  - id: vulns
+    title: Vulnerability sweep
+    why: Known vulnerable versions, default files and misconfigurations. Run it in the background.
+    details: |
+      Most nikto output is missing security headers: report material, rarely a
+      way in. What you want: outdated versions, default files, admin paths.
+      Confirm everything it reports.
+    tags: [scan]
+    tools:
+      - tool: nikto
+        commands:
+          - cmd: "nikto -h {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}} -o nikto.txt"
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -p {{port}} --script http-enum,http-methods,http-headers {{target}}"
+            note: quieter
+      - tool: wafw00f
+        commands:
+          - cmd: "wafw00f -a {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}}"
+            note: a WAF explains empty brute-force results
+      - tool: wpscan
+        commands:
+          - cmd: "wpscan --url {{scheme}}://{{target}}{{^defaultport}}:{{port}}{{/defaultport}} --enumerate u,ap,at,cb,dbe --plugins-detection aggressive -o wpscan.txt"
+            note: WordPress only
+    warnings:
+      - type: noisy
+        text: nikto and aggressive wpscan send thousands of requests; expect to be logged, and blocked by a WAF.
+
+troubleshooting:
+  - symptom: Every path or vhost is a hit
+    cause: The server answers everything with the same page
+    fix: "Filter the size (`-fs`, `--exclude-length`) or use `-ac`"
+  - symptom: Suddenly only 403s or timeouts
+    cause: A WAF or rate limit blocked you
+    fix: "`wafw00f`, then slow down (`-t 10`)"
+  - symptom: "gobuster vhost tries `forum.10.10.10.5`"
+    cause: "-u holds the IP"
+    fix: "Use the domain in `-u` with `--append-domain`"
+  - symptom: "`x509: certificate signed by unknown authority`"
+    cause: Self-signed certificate
+    fix: "Add `-k`"
+
+report:
+  findings:
+    - Outdated web server or CMS version
+    - Sensitive files reachable (backups, .env, config)
+    - Directory listing enabled
+    - Dangerous HTTP methods (PUT, DELETE)
+    - Missing security headers
+  remediation: |
+    Patch the server and CMS, remove backups and default files from the web
+    root, disable directory listing and unneeded methods, and add security
+    headers.
+
+see_also: [dns, internal-services]
+sources:
+  - { title: "OWASP Web Security Testing Guide: Information Gathering", url: "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/01-Information_Gathering/" }
+  - { title: "ffuf", url: "https://github.com/ffuf/ffuf" }
+
+seo:
+  title: "Web Enumeration (80/443): gobuster, ffuf, Vhosts, nikto"
+  description: "Web enumeration for HTTP and HTTPS: headers, robots.txt, whatweb, vhost fuzzing with ffuf, directory brute force with gobuster and feroxbuster, nikto, wpscan."

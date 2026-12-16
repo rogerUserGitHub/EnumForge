@@ -1,0 +1,239 @@
+id: mssql
+name: MSSQL
+button: MSSQL
+ports:
+  - { port: 1433, proto: tcp, default: true }
+  - { port: 1434, proto: udp, note: "SQL Browser: instances and their ports" }
+aliases: [ms-sql, sql-server, sqlserver, mssqlclient]
+category: db
+os: [windows]
+tags: [login, download, rce]
+summary: >
+  Microsoft SQL Server. SQL logins vs Windows logins, blank sa passwords, and
+  as sysadmin: commands on the host with xp_cmdshell.
+
+about: |
+  Microsoft SQL Server usually runs on Windows hosts, often domain-joined. It is
+  high value: valid credentials can mean reading every database, and with
+  **sysadmin** rights, **running commands on the Windows host** through
+  `xp_cmdshell`.
+
+  Credentials for it turn up in web app configs (`web.config` connection
+  strings), scripts, and saved logins in SQL Server Management Studio on admin
+  workstations.
+
+how_it_works: |
+  **Two kinds of login: the beginner trap.**
+
+  | Login type | What it is | mssqlclient | nxc |
+  |---|---|---|---|
+  | **SQL authentication** | Accounts inside SQL Server only, e.g. **`sa`** | (no flag) | `--local-auth` |
+  | **Windows authentication** | A local Windows or domain account | **`-windows-auth`** | (no flag) |
+
+  If a password "doesn't work", try it as the other login type.
+
+  | Port | Use |
+  |---|---|
+  | **1433/tcp** | The database (default instance) |
+  | 1434/udp | SQL Browser: lists instances and their ports |
+  | 1434/tcp | DAC: emergency admin connection, normally local only |
+
+  **Default databases** (`master`, `model`, `msdb`, `tempdb`, `resource`) hold
+  system data. Any other database was created by someone: that is where users,
+  passwords and business data live.
+
+auth_modes: [anon, creds, hash]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Version, patch level, hostname and domain, and a blank-sa check.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p {{port}} --script ms-sql-info,ms-sql-ntlm-info,ms-sql-empty-password {{target}}{{#outdir}} -oA {{outdir}}/mssql{{/outdir}}"
+          - cmd: "sudo nmap -sV -p {{port}} --script ms-sql-info,ms-sql-empty-password,ms-sql-xp-cmdshell,ms-sql-config,ms-sql-ntlm-info,ms-sql-tables,ms-sql-hasdbaccess,ms-sql-dump-hashes --script-args mssql.instance-port={{port}},mssql.username=sa,mssql.password= {{target}}"
+            note: the scripts that need a login try sa with a blank password
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mssql {{target}}{{^defaultport}} --port {{port}}{{/defaultport}}"
+            cidr: true
+      - tool: msfconsole
+        commands:
+          - cmd: "msfconsole -q -x 'use auxiliary/scanner/mssql/mssql_ping; set RHOSTS {{target}}; run; exit'"
+            oscp: Metasploit module; counts toward the one-machine limit
+    output: |
+      1433/tcp open  ms-sql-s Microsoft SQL Server 2019 15.00.2000.00; RTM   ← RTM = no service pack
+      | ms-sql-ntlm-info:
+      |   NetBIOS_Computer_Name: SQL01                       ← hostname
+      |   DNS_Domain_Name: SQL01                             ← same as host = not domain-joined
+      |   Product_Version: 10.0.17763                        ← Windows build (Server 2019)
+      | ms-sql-info:
+      |     Instance name: MSSQLSERVER                       ← default instance
+      |     Post-SP patches applied: false                   ← unpatched → searchsploit
+      |     Named pipe: \\10.10.10.5\pipe\sql\query          ← also reachable over SMB
+    read_output:
+      - "`RTM` / `Post-SP patches applied: false` = unpatched → `searchsploit \"sql server 2019\"`"
+
+  - id: login
+    title: Get a login
+    why: "Blank or default sa first; then your credential as both SQL and Windows login."
+    tags: [login, anon]
+    tools:
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mssql {{target}} -u sa -p '' --local-auth"
+            note: blank sa (SQL login)
+          - cmd: "{{tool.nxc}} mssql {{target}} -u sa -p sa --local-auth"
+            note: "other defaults: sa, password, Password123"
+          - cmd: "{{tool.nxc}} mssql {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}}"
+            cidr: true
+            note: Windows / domain login
+          - cmd: "{{tool.nxc}} mssql {{target}} {{> nxc_creds}} --local-auth"
+            note: the same credential as a SQL login
+    read_output:
+      - "`(Pwn3d!)` = you are **sysadmin** (full control)"
+
+  - id: connect
+    title: Connect with mssqlclient
+    why: "SQL> = you're in. Type help for the built-in commands."
+    tags: [login]
+    when: [creds, hash]
+    tools:
+      - tool: impacket
+        commands:
+          - cmd: "{{tool.impacket.mssqlclient}} {{user}}{{^hash}}:{{pass}}{{/hash}}@{{target}}{{^defaultport}} -port {{port}}{{/defaultport}}{{#hash}} -hashes :{{hash}} -windows-auth{{/hash}}"
+            note: "SQL login (sa and friends); with a hash: a local Windows account"
+          - cmd: "{{tool.impacket.mssqlclient}} {{> impacket_target}} -windows-auth"
+            note: Windows or domain account
+    output: |
+      [*] Encryption required, switching to TLS
+      [*] ENVCHANGE(DATABASE): Old Value: master, New Value: master
+      [*] ACK: Result: 1 - Microsoft SQL Server (150 7208)
+      [!] Press help for extra shell commands
+      SQL (alice  guest@master)>                       ← connected
+
+  - id: enum
+    title: Look around
+    why: Who am I, how powerful, and which databases did someone create?
+    tags: [login, download]
+    when: [creds, hash]
+    tools:
+      - tool: impacket
+        commands:
+          - cmd: |-
+              SELECT @@version;
+              SELECT SYSTEM_USER;
+              SELECT IS_SRVROLEMEMBER('sysadmin');
+              enum_db
+              enum_logins
+              enum_impersonate
+              enum_links
+              SELECT name FROM sys.databases;
+              SELECT table_name FROM {{?db}}.INFORMATION_SCHEMA.TABLES;
+              SELECT * FROM {{?db}}.dbo.{{?table}};
+            interactive: true
+            prompt: 'SQL>'
+    tables:
+      - title: What it leads to
+        columns: [Finding, Leads to]
+        rows:
+          - ["`IS_SRVROLEMEMBER('sysadmin') = 1`", "Windows commands via `xp_cmdshell`"]
+          - ["`enum_impersonate` lists a login", "Act as that login (possibly sysadmin)"]
+          - ["`enum_links` lists a server", "Queries, sometimes as admin, on another SQL server"]
+          - ["Hashes or credentials in a table", "Crack and reuse"]
+    read_output:
+      - "`1` from IS_SRVROLEMEMBER = sysadmin; `0` = not"
+
+  - id: xp-cmdshell
+    title: "sysadmin? Run commands with xp_cmdshell"
+    why: Runs Windows commands as the SQL service account.
+    details: |
+      The service account (often `NT SERVICE\MSSQLSERVER`) normally holds
+      `SeImpersonatePrivilege`, which a Potato-style attack turns into SYSTEM.
+    tags: [login]
+    when: [creds, hash]
+    tools:
+      - tool: impacket
+        commands:
+          - cmd: |-
+              enable_xp_cmdshell
+              xp_cmdshell whoami /priv
+            interactive: true
+            prompt: 'SQL>'
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mssql {{target}} {{> nxc_creds}} -x 'whoami /priv'"
+    warnings:
+      - type: noisy
+        text: Enabling xp_cmdshell changes the server configuration and is logged. Note it and disable it again afterwards.
+
+  - id: brute
+    title: Brute-force
+    why: Spray as both SQL and Windows logins.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} mssql {{target}} {{> nxc_creds}} --local-auth --continue-on-success"
+          - cmd: "{{tool.nxc}} mssql {{target}} {{> nxc_creds}} --continue-on-success"
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -s {{port}} -f {{target}} mssql"
+    warnings:
+      - type: lockout
+        text: Windows logins count toward domain lockout; sa may have a lockout policy too.
+
+reference:
+  - title: "mssqlclient SQL> shortcuts"
+    columns: [Command, Shows]
+    rows:
+      - ["`enum_db`", "Databases"]
+      - ["`enum_logins`", "Server logins and their roles"]
+      - ["`enum_users`", "Users in the current database"]
+      - ["`enum_impersonate`", "Logins you may impersonate (privesc lead)"]
+      - ["`enum_links`", "Linked servers"]
+      - ["`enable_xp_cmdshell` / `xp_cmdshell <cmd>`", "Run OS commands (sysadmin)"]
+  - title: Default databases (skip these)
+    columns: [Database, Purpose]
+    rows:
+      - ["`master`", "System info for the whole instance"]
+      - ["`model`", "Template for new databases"]
+      - ["`msdb`", "SQL Server Agent jobs and alerts"]
+      - ["`tempdb`", "Temporary objects"]
+      - ["`resource`", "Read-only system objects (hidden)"]
+
+troubleshooting:
+  - symptom: "`Login failed for user`"
+    cause: Wrong login type, or wrong password
+    fix: "Try with and without `-windows-auth` (`--local-auth` in nxc)"
+  - symptom: "`The server principal is not able to access the database`"
+    cause: Login works but has no access to that database
+    fix: "`enum_db` and pick one you can use"
+  - symptom: Connection hangs on a named instance
+    cause: It listens on another port
+    fix: "Ask the SQL Browser: `nmap -sU -p 1434 --script ms-sql-info`"
+
+report:
+  findings:
+    - Weak, default or blank `sa` password
+    - Unencrypted client connections
+    - Self-signed certificate
+    - Named pipes enabled
+    - Unpatched SQL Server (RTM / no post-SP patches)
+    - "`xp_cmdshell` usable by application accounts"
+  remediation: |
+    Set a strong `sa` password or disable it, prefer Windows authentication,
+    keep `xp_cmdshell` disabled, force encryption, patch, and restrict 1433 to
+    the hosts that need it.
+
+see_also: [mysql, smb, winrm]
+sources:
+  - { title: "HackTricks: Pentesting MSSQL", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-mssql-microsoft-sql-server/index.html" }
+  - { title: "Impacket mssqlclient", url: "https://github.com/fortra/impacket" }
+
+seo:
+  title: "MSSQL Enumeration (Port 1433): mssqlclient, nxc, xp_cmdshell"
+  description: "MSSQL enumeration on port 1433: nmap ms-sql scripts, blank sa password, SQL vs Windows login, impacket mssqlclient, enum_db, impersonation and xp_cmdshell."

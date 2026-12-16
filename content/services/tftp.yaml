@@ -1,0 +1,143 @@
+id: tftp
+name: TFTP
+button: TFTP
+ports:
+  - { port: 69, proto: udp, default: true }
+aliases: [trivial-ftp, pxe]
+category: file
+os: [network, linux]
+tags: [anon, download, upload]
+summary: >
+  Trivial FTP over UDP: no login, no directory listing. You guess file names;
+  router configs hold hashes and SNMP community strings.
+
+about: |
+  TFTP (Trivial File Transfer Protocol) moves files over **UDP** with **no
+  authentication** and **no directory listing**. Access depends only on file
+  permissions on the server. It is found mostly on network gear (routers,
+  switches, IP phones) for configuration files and firmware, and on PXE boot
+  servers.
+
+  Because you can't list, you **guess file names**. Device configs often hold
+  password hashes and SNMP community strings, and a writable TFTP root can let
+  you replace a boot or config file.
+
+how_it_works: |
+  | | FTP | TFTP |
+  |---|---|---|
+  | Transport | TCP 21 (+ data channel) | **UDP 69** |
+  | Login | User / password or anonymous | **None** |
+  | Listing | `ls` | **None**: you must know the file name |
+  | Typical use | File servers | Network devices, PXE boot |
+
+  UDP scans are slow and unreliable; a TFTP server only answers a valid request,
+  so `nmap -sU` may show `open|filtered`. Trying a `get` is the real test.
+
+auth_modes: [anon]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: tftp-enum guesses common file names for you.
+    tags: [scan, anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sU -sV -p {{port}} --script tftp-enum {{target}}{{#outdir}} -oA {{outdir}}/tftp{{/outdir}}"
+    output: |
+      69/udp open  tftp
+      | tftp-enum:
+      |_  running-config                              ← a file that exists
+    read_output:
+      - "`open|filtered` without files = unknown; try a `get` by hand"
+
+  - id: get
+    title: Download known or guessed files
+    why: No listing, so ask for the names devices and PXE servers usually use.
+    details: |
+      Common names: `running-config`, `startup-config`, `config.txt`,
+      `pxelinux.cfg/default`, `boot.ini`, and anything leaked elsewhere (DHCP
+      options, web pages, configs). The client creates an empty local file even
+      when the download fails, so check the size.
+    tags: [anon, download]
+    tools:
+      - tool: tftp
+        commands:
+          - cmd: "tftp {{target}}{{^defaultport}} {{port}}{{/defaultport}}"
+          - cmd: |-
+              verbose
+              get running-config
+              get startup-config
+              get pxelinux.cfg/default
+              status
+              quit
+            interactive: true
+            prompt: 'tftp>'
+      - tool: curl
+        commands:
+          - cmd: "curl -s -o {{?file}} 'tftp://{{target}}:{{port}}/{{?file}}'"
+          - cmd: "for f in running-config startup-config config.txt pxelinux.cfg/default; do curl -s -o \"$(basename \"$f\")\" \"tftp://{{target}}:{{port}}/$f\" && echo \"got $f\"; done"
+            note: try a list of names
+    output: |
+      tftp> get running-config
+      Received 3172 bytes in 0.1 seconds          ← exists and readable
+    read_output:
+      - "`Error code 1: File not found` = wrong name"
+      - "Router configs: `enable secret 5 $1$…` = crackable hash; `snmp-server community … RW` = an SNMP write string"
+
+  - id: put
+    title: Test upload
+    why: A writable TFTP root can let you replace boot or config files.
+    tags: [upload]
+    tools:
+      - tool: tftp
+        commands:
+          - cmd: |-
+              put test.txt
+              get test.txt
+            interactive: true
+            prompt: 'tftp>'
+      - tool: curl
+        commands:
+          - cmd: "curl -s -T test.txt 'tftp://{{target}}:{{port}}/test.txt'"
+    read_output:
+      - "`Error code 2: Access violation` = not writable"
+    warnings:
+      - type: destructive
+        text: Overwriting a device's config or boot file can break it. Only upload new, harmlessly named files.
+
+troubleshooting:
+  - symptom: "`Transfer timed out`"
+    cause: Firewall drops UDP, or the server only serves some subnets
+    fix: Check with a known name; try again from a host in its network
+  - symptom: Empty local file after `get`
+    cause: The download failed but the client created the file
+    fix: Check the size; delete and try another name
+
+config_review:
+  file: /etc/default/tftpd-hpa
+  read: "cat /etc/default/tftpd-hpa; ls -la /srv/tftp /var/lib/tftpboot 2>/dev/null"
+  rows:
+    - setting: "TFTP_OPTIONS=\"--secure --create\""
+      why: "`--create` lets clients upload new files"
+    - setting: "TFTP_DIRECTORY"
+      why: The served folder; check what else lives there
+    - setting: "world-writable TFTP root"
+      why: Anyone can replace boot or config files
+
+report:
+  findings:
+    - TFTP reachable without authentication
+    - Sensitive device configuration downloadable
+    - Writable TFTP root
+  remediation: |
+    Restrict TFTP to the management network, serve only the files needed, keep
+    the root read-only, and store device configs elsewhere.
+
+see_also: [ftp, snmp]
+sources:
+  - { title: "HackTricks: Pentesting TFTP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/69-udp-tftp.html" }
+
+seo:
+  title: "TFTP Enumeration (UDP 69): nmap tftp-enum, Download Configs"
+  description: "TFTP enumeration on UDP 69: find the service with nmap, guess file names with tftp-enum, download router and PXE configs, and test whether uploads are allowed."

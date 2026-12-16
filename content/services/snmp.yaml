@@ -1,0 +1,171 @@
+id: snmp
+name: SNMP
+button: SNMP
+ports:
+  - { port: 161, proto: udp, default: true, note: "queries (and sets, with a read-write string)" }
+  - { port: 162, proto: udp, note: "traps: the agent pushes alerts" }
+aliases: [snmpwalk, onesixtyone, community, mib, oid]
+category: network
+os: [linux, windows, network]
+tags: [user-enum, info]
+summary: >
+  UDP, so TCP scans miss it. A guessable community string hands over processes,
+  their arguments (passwords leak there), software and users.
+
+about: |
+  SNMP monitors and manages routers, switches, servers, printers and IoT. It is
+  **UDP**, so a TCP-only scan misses it: always run a UDP sweep.
+
+  A guessable **community string** turns it into a goldmine: system info,
+  running processes and **their command-line arguments** (scripts and services
+  pass passwords there), installed software, listening ports, local users, and
+  sometimes device configs. The `sysContact` field is often an admin's email: a
+  username and the mail domain for free.
+
+how_it_works: |
+  | Version | Security | For you |
+  |---|---|---|
+  | **v1** | No authentication, no encryption | Read (and maybe write) once you know the string |
+  | **v2c** | Same as v1; the string travels in plaintext | The common one |
+  | **v3** | Username + password, and encryption | Needs real credentials; community guessing finds nothing |
+
+  **Community strings are passwords.** `public` (read-only) and `private`
+  (read-write) are the classic defaults; custom ones often follow a pattern such
+  as the hostname. 161 open but no string works? Suspect SNMPv3.
+
+  **OIDs** are dotted paths into a tree (`1.3.6.1.2.1.1.1.0` = system
+  description); the **MIB** names them. `iso.3.6.1…` in output is the same as
+  `.1.3.6.1…`.
+
+auth_modes: [anon]
+
+steps:
+  - id: scan
+    title: Scan UDP 161
+    why: Confirm it is there; TCP scans never show it.
+    tags: [scan]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sU -sV -p {{port}} --script snmp-info {{target}}{{#outdir}} -oA {{outdir}}/snmp{{/outdir}}"
+    output: |
+      161/udp open  snmp    net-snmp; SNMPv3 server
+      | snmp-info:
+      |   enterprise: net-snmp
+      |_  engineIDFormat: unknown
+    read_output:
+      - "`open|filtered` is normal for UDP; only a reply proves it is open"
+
+  - id: community
+    title: Find a community string
+    why: Brute-force the string first, then query with it.
+    tags: [brute, anon]
+    tools:
+      - tool: onesixtyone
+        commands:
+          - cmd: "onesixtyone -c {{seclists}}/Discovery/SNMP/snmp.txt {{target}}"
+            cidr: true
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sU -p {{port}} --script snmp-brute {{target}}"
+      - tool: hydra
+        commands:
+          - cmd: "hydra -P {{seclists}}/Discovery/SNMP/snmp.txt -f {{target}} snmp"
+    output: |
+      Scanning 1 hosts, 3220 communities
+      10.10.10.5 [public] Linux web01 5.15.0-91-generic #101-Ubuntu SMP x86_64   ← string = public
+    read_output:
+      - "Nothing found, 161 open = likely SNMPv3"
+
+  - id: walk
+    title: Walk it
+    why: "Everything the string's view allows. The process-arguments OID is the prize."
+    details: |
+      Replace `public` with the string you found. `snmpwalk` is thorough but
+      slow; `snmp-check` gives a readable summary; `braa` is fast across many
+      OIDs or hosts.
+    tags: [anon, user-enum]
+    tools:
+      - tool: snmpwalk
+        commands:
+          - cmd: "snmpwalk -v2c -c public {{target}}"
+            note: everything
+          - cmd: "snmpwalk -v2c -c public {{target}} 1.3.6.1.2.1.1"
+            note: system (OS, contact, hostname, location)
+          - cmd: "snmpwalk -v2c -c public {{target}} 1.3.6.1.2.1.25.4.2.1.5"
+            note: process ARGUMENTS (passwords leak here)
+          - cmd: "snmpwalk -v2c -c public {{target}} 1.3.6.1.2.1.25.4.2.1.2"
+            note: process names
+          - cmd: "snmpwalk -v2c -c public {{target}} 1.3.6.1.2.1.25.6.3.1.2"
+            note: installed software
+          - cmd: "snmpwalk -v2c -c public {{target}} 1.3.6.1.4.1.77.1.2.25"
+            note: Windows user accounts
+          - cmd: "snmpwalk -v1 -c public {{target}}"
+            note: when v2c gets no answer
+      - tool: snmp-check
+        commands:
+          - cmd: "snmp-check {{target}} -c public"
+      - tool: braa
+        commands:
+          - cmd: "braa public@{{target}}:.1.3.6.*"
+    output: |
+      iso.3.6.1.2.1.1.1.0 = STRING: "Linux web01 5.15.0-91-generic #101-Ubuntu SMP x86_64"
+      iso.3.6.1.2.1.1.4.0 = STRING: "alice <alice@example.lab>"      ← sysContact: username + domain
+      iso.3.6.1.2.1.1.5.0 = STRING: "web01"                          ← hostname
+      iso.3.6.1.2.1.25.4.2.1.5.1342 = STRING: "--user backup --password Winter2026!"   ← creds in arguments
+    tables:
+      - title: Useful OIDs
+        columns: [OID, Returns]
+        rows:
+          - ["`1.3.6.1.2.1.1.1.0`", "OS / kernel string → searchsploit"]
+          - ["`1.3.6.1.2.1.1.4.0`", "sysContact: often an admin email"]
+          - ["`1.3.6.1.2.1.1.5.0`", "sysName: hostname"]
+          - ["`1.3.6.1.2.1.25.4.2.1.2`", "Running process names"]
+          - ["`1.3.6.1.2.1.25.4.2.1.5`", "Process arguments: passwords leak here"]
+          - ["`1.3.6.1.2.1.25.6.3.1.2`", "Installed software"]
+          - ["`1.3.6.1.4.1.77.1.2.25`", "Windows usernames"]
+    read_output:
+      - "Always walk the process-arguments OID"
+      - "sysContact email → `users.txt` and `/etc/hosts`"
+
+troubleshooting:
+  - symptom: "`Timeout: No Response from <target>`"
+    cause: Wrong community, wrong version, or v3 only
+    fix: "Try `-v1`, find the string with onesixtyone; v3 needs `-u <user> -l authPriv …`"
+  - symptom: Output shows numbers only, no names
+    cause: MIB files not installed
+    fix: "`sudo apt install snmp-mibs-downloader` and comment out `mibs :` in `/etc/snmp/snmp.conf`"
+
+config_review:
+  file: /etc/snmp/snmpd.conf
+  read: "grep -v '^#' /etc/snmp/snmpd.conf | sed -r '/^\\s*$/d'"
+  rows:
+    - setting: "rocommunity <string> [src]"
+      why: Read-only string, and who may use it
+    - setting: "rwcommunity <string> [src]"
+      why: Read-write over the whole tree; from anywhere if no source is set
+    - setting: "rwuser noauth"
+      why: Full read-write with no authentication (critical)
+    - setting: "agentaddress"
+      why: "127.0.0.1 = local only (reach it after a shell); 0.0.0.0 = exposed"
+    - setting: "rouser <user> authpriv"
+      why: SNMPv3 with authentication and privacy (the hardened setup)
+
+report:
+  findings:
+    - SNMPv1/v2c with a default or guessable community string
+    - Read-write community or `rwuser noauth`
+    - Credentials exposed in process arguments
+  remediation: |
+    Move to SNMPv3 with `authpriv`, restrict community strings to management
+    IPs, remove write access, and bind the agent to localhost where remote
+    polling isn't needed.
+
+see_also: [tftp, ipmi]
+sources:
+  - { title: "HackTricks: Pentesting SNMP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-snmp/index.html" }
+  - { title: "onesixtyone", url: "https://github.com/trailofbits/onesixtyone" }
+
+seo:
+  title: "SNMP Enumeration (UDP 161): snmpwalk, onesixtyone, Community"
+  description: "SNMP enumeration on UDP 161: brute-force community strings with onesixtyone, snmpwalk the useful OIDs (process arguments leak passwords), snmp-check, braa."

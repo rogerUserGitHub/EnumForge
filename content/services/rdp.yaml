@@ -1,0 +1,177 @@
+id: rdp
+name: RDP
+button: RDP
+ports:
+  - { port: 3389, proto: tcp, default: true }
+aliases: [remote-desktop, ms-wbt-server, terminal-services, xfreerdp, mstsc]
+category: remote
+os: [windows]
+tags: [banner, login, info]
+summary: >
+  The Windows graphical desktop. Leaks hostname, domain and OS build without
+  credentials; with them, it is a full desktop session.
+
+about: |
+  Remote Desktop Protocol gives you the Windows **graphical desktop**. It is
+  installed on every Windows server and often enabled.
+
+  Without credentials it still gives information: the `rdp-ntlm-info` script
+  reads the hostname, the domain and the exact OS build from the NTLM handshake.
+  With a valid password, a desktop is often the easiest way to look around a
+  host. Like WinRM and WMI, its value is turning a credential you found
+  elsewhere into a session.
+
+how_it_works: |
+  **Which Windows remote access to use**
+
+  | | RDP | WinRM | WMI |
+  |---|---|---|---|
+  | Port | **3389** | **5985** / 5986 | **135** + a random high port |
+  | You get | Full desktop | PowerShell | Commands (semi-interactive) |
+  | Allowed by default | Remote Desktop Users, Administrators | Remote Management Users, Administrators | Usually local admin |
+  | Tool | `xfreerdp` | `evil-winrm` | `wmiexec` |
+  | Test creds | `nxc rdp` | `nxc winrm` | `nxc wmi` |
+
+  Got a credential? Test all three: a user who can't RDP may be allowed WinRM.
+
+  **NLA** (Network Level Authentication) checks your credentials *before* a
+  session opens; it is the default. Without NLA the login screen is shown to
+  anyone, which is a finding.
+
+  **Pass-the-hash** over RDP (`/pth:`) only works when the target has
+  *Restricted Admin mode* enabled, which it usually doesn't. Use the hash with
+  WinRM or WMI instead.
+
+auth_modes: [anon, creds, hash]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Hostname, domain, OS build and the NLA setting, without credentials.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{port}} --script 'rdp*' {{target}}{{#outdir}} -oA {{outdir}}/rdp{{/outdir}}"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} rdp {{target}}{{^defaultport}} --port {{port}}{{/defaultport}}"
+            cidr: true
+    output: |
+      3389/tcp open  ms-wbt-server Microsoft Terminal Services
+      | rdp-enum-encryption:
+      |   Security layer
+      |     CredSSP (NLA): SUCCESS                  ← NLA on: log in before you see a desktop
+      | rdp-ntlm-info:
+      |   NetBIOS_Computer_Name: SQL01              ← hostname
+      |   DNS_Domain_Name: SQL01                    ← same as hostname = workgroup, not domain-joined
+      |_  Product_Version: 10.0.17763               ← build 17763 = Server 2019 / Windows 10 1809
+    read_output:
+      - "`rdp-ntlm-info` works on any Windows host with 3389 open: hostname, domain, build"
+      - "`DNS_Domain_Name` equal to the hostname = not in a domain"
+      - "No `CredSSP (NLA)` = the login screen is shown to anyone (report it)"
+    warnings:
+      - type: info
+        text: "nmap's RDP probe sends the cookie `mstshash=nmap`, which EDR can spot. On a hardened network, scan RDP sparingly."
+      - type: noisy
+        text: "BlueKeep checks and exploits can crash the target. Leave them out unless the scope allows it."
+
+  - id: crypto
+    title: Check the encryption settings
+    why: Old RDP security and weak encryption are report findings, not a way in.
+    tags: [scan]
+    tools:
+      - tool: rdp-sec-check
+        commands:
+          - cmd: "./rdp-sec-check.pl {{target}}{{^defaultport}}:{{port}}{{/defaultport}}"
+            note: "git clone https://github.com/CiscoCXSecurity/rdp-sec-check; needs: sudo cpan Encoding::BER"
+    output: |
+      [+] Summary of protocol support
+      [-]     10.10.10.5:3389 supports PROTOCOL_HYBRID: TRUE   ← CredSSP/NLA = good
+      [-]     10.10.10.5:3389 supports PROTOCOL_RDP   : TRUE   ← old RDP security accepted = finding
+      [-]     10.10.10.5:3389 supports ENCRYPTION_METHOD_40BIT : TRUE   ← weak = finding
+
+  - id: connect
+    title: Test the credentials, then connect
+    why: "`(Pwn3d!)` in nxc means you can log in; then open the desktop."
+    details: |
+      The certificate warning is normal: it is made out to the hostname and you
+      connected by IP. `/drive:` shares a local folder that appears on the target
+      as `\\tsclient\<name>`, an easy way to move files.
+    tags: [login]
+    when: [creds, hash]
+    tools:
+      - tool: xfreerdp
+        commands:
+          - cmd: "{{tool.xfreerdp}} /v:{{target}}{{^defaultport}}:{{port}}{{/defaultport}} /u:{{user}} {{#hash}}/pth:{{hash}}{{/hash}}{{^hash}}/p:{{pass}}{{/hash}}{{#domain}} /d:{{domain}}{{/domain}} /cert:ignore /dynamic-resolution +clipboard"
+            note: "pass-the-hash (/pth) needs Restricted Admin mode on the target"
+          - cmd: "{{tool.xfreerdp}} /v:{{target}} /u:{{user}} {{#hash}}/pth:{{hash}}{{/hash}}{{^hash}}/p:{{pass}}{{/hash}} /cert:ignore /drive:loot,/tmp/loot"
+            note: "your /tmp/loot appears as \\\\tsclient\\loot on the target"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} rdp {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}}"
+            cidr: true
+            note: "[+] = valid, (Pwn3d!) = can log in"
+          - cmd: "{{tool.nxc}} rdp {{target}} {{> nxc_creds}} --screenshot --screentime 5"
+            note: a screenshot of the session, without opening a window
+    tables:
+      - columns: [Option, Does]
+        rows:
+          - ["`/cert:ignore`", "Skip the certificate prompt"]
+          - ["`/dynamic-resolution`", "The window resizes properly"]
+          - ["`+clipboard`", "Copy and paste between your machine and the target"]
+          - ["`/drive:<name>,<path>`", "Share a local folder as `\\\\tsclient\\<name>`"]
+          - ["`/d:<domain>`", "Log in with a domain account"]
+    read_output:
+      - "`ERRCONNECT_LOGON_FAILURE` = wrong credentials; `ERRCONNECT_CONNECT_TRANSPORT_FAILED` = NLA or TLS problem, try `/sec:tls`"
+
+  - id: brute
+    title: Brute-force (carefully)
+    why: Slow and noisy, and it locks accounts. Only with a known lockout policy.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} rdp {{target}} {{> nxc_creds}} --continue-on-success"
+            cidr: true
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -t 1 -W 3 rdp://{{target}}"
+            note: one task, 3 s between attempts
+    warnings:
+      - type: lockout
+        text: RDP logins count toward account lockout. Read the password policy over SMB first.
+
+troubleshooting:
+  - symptom: "Certificate name mismatch / self-signed certificate"
+    cause: The certificate names the hostname; you used the IP
+    fix: "Accept it, or add `/cert:ignore`"
+  - symptom: "`ERRCONNECT_CONNECT_TRANSPORT_FAILED`"
+    cause: Security negotiation failed
+    fix: "Try `/sec:tls` or `/sec:rdp`"
+  - symptom: Valid creds, but `ERRCONNECT_LOGON_TYPE_NOT_GRANTED` / access denied
+    cause: The user is not in Remote Desktop Users
+    fix: Try WinRM and SMB with the same credential
+  - symptom: "`/pth` fails with valid hash"
+    cause: Restricted Admin mode is off (the default)
+    fix: Use the hash with WinRM, WMI or SMB instead
+
+report:
+  findings:
+    - RDP exposed without NLA
+    - Legacy RDP security / 40-bit encryption accepted
+    - Hostname, domain and OS build disclosed without authentication
+    - Weak credentials for remote desktop users
+  remediation: |
+    Require NLA and TLS-only security, restrict RDP to the people and networks
+    that need it (VPN or a gateway), and enforce account lockout and MFA.
+
+see_also: [winrm, wmi, smb]
+sources:
+  - { title: "HackTricks: Pentesting RDP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-rdp.html" }
+  - { title: "rdp-sec-check", url: "https://github.com/CiscoCXSecurity/rdp-sec-check" }
+
+seo:
+  title: "RDP Enumeration (Port 3389): nmap rdp Scripts, NLA, xfreerdp"
+  description: "RDP enumeration on port 3389: hostname and OS from rdp-ntlm-info, NLA and encryption checks, credential checks with nxc rdp, and connecting with xfreerdp."

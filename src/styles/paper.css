@@ -1,0 +1,40 @@
+/* Paper theme (default). Colours from SPEC section 9.2. */
+:root {
+  --bg: #efece3;
+  --content: #fbfaf5;
+  --border: #7a7a7a;
+  --text: #111;
+  --muted: #5a5a5a;
+  --navy: #1c2b5a;
+  --navy-text: #fff;
+  --fieldset: #e9e6dc;
+  --bevel: #d4d0c8;
+  --bevel-pressed: #b8b4aa;
+  --bevel-text: #000;
+  --input-bg: #fff;
+  --link: #0000cc;
+  --visited: #551a8b;
+  --hover: #cc0000;
+  --code-bg: #f3f1e7;
+  --code-border: #999;
+  --code-head: #e4e1d6;
+  --ph-bg: #fff3a0;
+  --ph-border: #a08a00;
+  --val: #003b8e;
+  --cmt: #5c6b5c;
+  --attacker: #c8e6c9;
+  --target: #ffcdd2;
+  --warn-border: #c00;
+  --warn-bg: #fff0f0;
+  --warn-text: #c00;
+  --info-border: #6a6a6a;
+  --info-bg: #f2f2ec;
+  --table-border: #999;
+  --table-head: #d4d0c8;
+  --zebra: #f6f4ec;
+  --tag-info: #1d6b1d;
+  --tag-access: #a35200;
+  --tag-rce: #b00000;
+  --err: #c00;
+  --sample-bg: #f7f6ef;
+}

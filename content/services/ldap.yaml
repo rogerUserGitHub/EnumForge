@@ -1,0 +1,145 @@
+id: ldap
+name: LDAP
+button: LDAP
+ports:
+  - { port: 389, proto: tcp, default: true, note: "plaintext, may offer StartTLS" }
+  - { port: 636, proto: tcp, note: "LDAPS, implicit TLS" }
+  - { port: 3268, proto: tcp, note: "AD global catalog" }
+aliases: [ldaps, active-directory, ad, ldapsearch, openldap]
+category: dir
+os: [windows, linux]
+tags: [anon, user-enum, info]
+summary: >
+  The directory behind Active Directory and OpenLDAP. Anonymous binds can dump
+  users and groups; description fields sometimes hold passwords.
+
+about: |
+  LDAP is the directory protocol: users, groups, computers and their
+  attributes. Every Active Directory domain controller exposes it, and OpenLDAP
+  runs it on Linux.
+
+  An **anonymous bind** sometimes returns the whole directory. With any valid
+  domain account you can almost always read it. Look for users and groups,
+  **description** fields (passwords are sometimes left there), the password
+  policy, and accounts with interesting flags.
+
+how_it_works: |
+  The **base DN** is the domain written as components: `example.lab` →
+  `DC=example,DC=lab`. If you don't know the domain, ask the server's root DSE
+  for its `namingContexts` (first command below).
+
+  `-x` = simple bind. Without `-D`/`-w` it is anonymous. AD wants the user as
+  `user@domain` or `DOMAIN\user`.
+
+  {{explainer:tls}}
+
+auth_modes: [anon, creds, hash]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: Domain name, DC hostname and the root DSE.
+    tags: [scan, banner]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -p 389,636,3268 --script ldap-rootdse {{target}}{{#outdir}} -oA {{outdir}}/ldap{{/outdir}}"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ldap {{target}}"
+            cidr: true
+    output: |
+      389/tcp open  ldap  Microsoft Windows Active Directory LDAP (Domain: example.lab, Site: Default-First-Site-Name)
+      | ldap-rootdse:
+      |   defaultNamingContext: DC=example,DC=lab         ← base DN
+      |   dnsHostName: dc01.example.lab                   ← DC hostname → /etc/hosts
+    read_output:
+      - "Put the domain in the Domain field; the base DN follows from it"
+
+  - id: base
+    title: Find the base DN
+    why: Every search needs it; the root DSE answers even anonymously.
+    tags: [anon]
+    tools:
+      - tool: ldapsearch
+        commands:
+          - cmd: "ldapsearch -x -H ldap://{{target}}:{{port}} -s base namingcontexts"
+    output: |
+      dn:
+      namingcontexts: DC=example,DC=lab
+      namingcontexts: CN=Configuration,DC=example,DC=lab
+
+  - id: anon-dump
+    title: Anonymous dump
+    why: If anonymous binds are allowed, this is the whole directory.
+    tags: [anon, user-enum]
+    when: [anon]
+    tools:
+      - tool: ldapsearch
+        commands:
+          - cmd: "ldapsearch -x -H ldap://{{target}}:{{port}} -b {{domain|basedn}}"
+          - cmd: "ldapsearch -x -H ldap://{{target}}:{{port}} -b {{domain|basedn}} '(objectClass=person)' sAMAccountName description"
+            note: usernames and descriptions
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ldap {{target}} -u '' -p '' --users"
+    output: |
+      # alice, Users, example.lab
+      dn: CN=alice,CN=Users,DC=example,DC=lab
+      sAMAccountName: alice
+      description: Temp password Winter2026!        ← check every description
+    read_output:
+      - "`Operations error … a successful bind must be completed` = anonymous binds are off; you need an account"
+      - "Usernames → `users.txt` for spraying"
+
+  - id: auth-dump
+    title: Authenticated enumeration
+    why: Any domain account can read most of the directory.
+    tags: [login, user-enum]
+    when: [creds, hash]
+    tools:
+      - tool: ldapsearch
+        commands:
+          - cmd: "ldapsearch -x -H ldap://{{target}}:{{port}} -D {{user}}@{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}} -w {{pass}} -b {{domain|basedn}} '(objectClass=user)' sAMAccountName description memberOf"
+          - cmd: "ldapsearch -x -H ldap://{{target}}:{{port}} -D {{user}}@{{#domain}}{{domain}}{{/domain}}{{^domain}}<domain>{{/domain}} -w {{pass}} -b {{domain|basedn}} '(objectClass=domain)' minPwdLength lockoutThreshold lockOutObservationWindow"
+            note: password and lockout policy, before any spraying
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ldap {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}} --users"
+          - cmd: "{{tool.nxc}} ldap {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}} --groups"
+          - cmd: "{{tool.nxc}} ldap {{target}} {{> nxc_creds}}{{#domain}} -d {{domain}}{{/domain}} -M get-desc-users"
+            note: descriptions only
+    read_output:
+      - "`lockoutThreshold: 0` = no lockout; anything else limits spraying"
+    warnings:
+      - type: info
+        text: Full Active Directory enumeration (Kerberos, BloodHound, ACLs) goes beyond this page.
+
+troubleshooting:
+  - symptom: "`ldap_bind: Invalid credentials (49)`"
+    cause: Wrong password, or wrong user format
+    fix: "Use `user@domain` or `DOMAIN\\user` for `-D`"
+  - symptom: "`Can't contact LDAP server` on 636"
+    cause: Untrusted certificate
+    fix: "`LDAPTLS_REQCERT=never ldapsearch -H ldaps://…`"
+  - symptom: "`Size limit exceeded`"
+    cause: "The server caps results (AD: 1000)"
+    fix: "Add `-E pr=1000/noprompt` for paged results"
+
+report:
+  findings:
+    - Anonymous LDAP bind allowed
+    - Credentials in user description fields
+    - LDAP without signing or channel binding
+  remediation: |
+    Disable anonymous binds, remove secrets from directory attributes, and
+    require LDAP signing and channel binding (or LDAPS only).
+
+see_also: [smb, winrm]
+sources:
+  - { title: "HackTricks: Pentesting LDAP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-ldap.html" }
+  - { title: "ldapsearch(1)", url: "https://linux.die.net/man/1/ldapsearch" }
+
+seo:
+  title: "LDAP Enumeration (Port 389, 636): ldapsearch, Anonymous Bind"
+  description: "LDAP enumeration on port 389 and 636: find the base DN, anonymous bind dump with ldapsearch, users and descriptions, password policy, and nxc ldap for AD."

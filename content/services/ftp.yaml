@@ -1,0 +1,405 @@
+id: ftp
+name: FTP
+button: FTP
+ports:
+  - { port: 21, proto: tcp, default: true, note: control channel (plain or explicit TLS) }
+  - { port: 990, proto: tcp, note: FTPS with implicit TLS }
+  - { port: 2121, proto: tcp, note: common alternative port }
+aliases: [ftps, vsftpd, proftpd, pure-ftpd, filezilla]
+category: file
+os: [linux, windows]
+tags: [anon, download, upload]
+summary: >
+  File transfer in plaintext. Anonymous login, readable or writable directories,
+  and credentials sent in the clear.
+
+about: |
+  FTP (File Transfer Protocol) is one of the oldest protocols still in use. It
+  moves files between a client and a server and, unless TLS is added, sends
+  everything in plaintext: usernames, passwords and file contents.
+
+  For a tester it matters because servers are often set up for **anonymous**
+  access, directories are often **writable**, and a writable FTP directory that is
+  also served by a web server is a direct way to upload a web shell. The banner
+  gives you the exact server version (`vsFTPd 3.0.3`, `ProFTPD 1.3.5`), which
+  sometimes has a known vulnerability.
+
+how_it_works: |
+  FTP uses two connections: a **control channel** on port 21 for commands and
+  replies, and a separate **data channel** for every listing and transfer.
+
+  | Mode | Who opens the data channel | Typical problem |
+  |---|---|---|
+  | **Active** | The server connects back to a port the client chose (from port 20) | Your firewall or NAT blocks the incoming connection: `ls` hangs |
+  | **Passive** | The client connects to a port the server announced (`227 Entering Passive Mode`) | The server's firewall blocks its high ports: `ls` hangs |
+
+  If `ls` hangs or returns `425 Can't open data connection`, switch mode
+  (`passive` in the ftp client, `--no-passive` for wget).
+
+  | Port | Use |
+  |---|---|
+  | **21/tcp** | Control channel; plaintext, or upgraded with `AUTH TLS` (explicit FTPS) |
+  | 20/tcp | Data channel in active mode (server side) |
+  | **990/tcp** | Implicit FTPS: TLS from the first byte |
+
+  {{explainer:tls}}
+
+  **TFTP is something else**: it runs on UDP 69, has no authentication and no
+  directory listing. **SFTP** is SSH (port 22), not FTP at all.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: scan
+    title: Scan it
+    why: The default scripts already test anonymous login and show the listing.
+    details: |
+      `ftp-anon` (part of `-sC`) logs in anonymously and prints the top-level
+      listing with permissions, so writable directories show up straight away.
+      `ftp-syst` runs `SYST` and `STAT`, which show the server type, the client's
+      session settings and sometimes the version. `--script-trace` prints the raw
+      conversation if you want to see what nmap sent.
+    tags: [scan, banner, anon]
+    tools:
+      - tool: nmap
+        commands:
+          - cmd: "sudo nmap -sV -sC -p {{port}} {{target}}{{#outdir}} -oA {{outdir}}/ftp{{/outdir}}"
+          - cmd: "sudo nmap -sV -p {{port}} --script 'ftp-* and not brute and not dos' {{target}}"
+            note: all safe FTP scripts
+          - cmd: "sudo nmap -p {{port}} --script ftp-vsftpd-backdoor {{target}}"
+            oscp: actively exploits the vsFTPd 2.3.4 backdoor
+    output: |
+      PORT   STATE SERVICE VERSION
+      21/tcp open  ftp     vsftpd 3.0.3                       ← exact version → searchsploit
+      | ftp-anon: Anonymous FTP login allowed (FTP code 230)   ← anonymous works
+      | -rw-r--r--    1 ftp      ftp          8138 Sep 16  2025 Notes.txt
+      |_drwxrwxrwx    2 ftp      ftp          4096 Sep 16  2025 uploads    ← world-writable
+      | ftp-syst:
+      |   STAT:
+      | FTP server status:
+      |      Connected to ::ffff:10.10.14.4
+      |      Logged in as ftp
+      |_End of status
+    read_output:
+      - "`Anonymous FTP login allowed (FTP code 230)` = anonymous works → step 3"
+      - "`drwxrwxrwx` = anyone can write there → upload test"
+      - "The version string → `searchsploit vsftpd 3.0.3`"
+    next:
+      - text: "Known version → `searchsploit <product> <version>`"
+
+  - id: banner
+    title: Grab the banner by hand
+    why: See exactly what the server says before you log in; FTPS certificates leak names.
+    details: |
+      The `220` greeting usually carries the product and version, sometimes a
+      custom message with a hostname or company name. If the server supports
+      `AUTH TLS`, connect with `openssl` to read its certificate.
+    tags: [banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc -nv {{target}} {{port}}"
+            note: plaintext FTP; type QUIT to leave
+      - tool: telnet
+        commands:
+          - cmd: "telnet {{target}} {{port}}"
+      - tool: openssl
+        commands:
+          - cmd: "openssl s_client -connect {{target}}:{{port}} -starttls ftp"
+            note: explicit FTPS on 21; shows the certificate
+          - cmd: "openssl s_client -connect {{target}}:990"
+            note: implicit FTPS on 990
+    output: |
+      (UNKNOWN) [10.10.10.5] 21 (ftp) open
+      220 (vsFTPd 3.0.3)                                   ← product + version
+    read_output:
+      - "`220` = ready, followed by the banner text"
+      - "In the certificate: `subject=CN=ftp.example.lab` and the email address → add names to `/etc/hosts`"
+      - "A custom banner (`220 Example Corp FTP`) gives you naming for wordlists"
+
+  - id: anon-login
+    title: Log in anonymously
+    why: Try user `anonymous` with any password. Then list everything, recursively.
+    details: |
+      Some servers also accept `ftp` as the user. Type `status` to see the session
+      settings, `ls -R` for a recursive listing (if `ls_recurse_enable` is on), and
+      `debug` / `trace` to see the raw commands the client sends.
+    tags: [anon, login]
+    when: [anon]
+    tools:
+      - tool: ftp
+        commands:
+          - cmd: "ftp {{target}}{{^defaultport}} {{port}}{{/defaultport}}"
+            note: "Name: anonymous, Password: anything (or empty)"
+          - cmd: |-
+              status
+              ls -la
+              ls -R
+              cd {{?dir}}
+              get {{?file}}
+              binary
+              passive
+              debug
+              trace
+            interactive: true
+            prompt: 'ftp>'
+            note: "binary before downloading anything that is not plain text"
+      - tool: curl
+        commands:
+          - cmd: "curl -s 'ftp://{{target}}:{{port}}/' --user anonymous:anonymous"
+            note: a one-shot listing, no interactive session
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ftp {{target}}{{^defaultport}} --port {{port}}{{/defaultport}} -u anonymous -p '' --ls"
+            cidr: true
+    output: |
+      Connected to 10.10.10.5.
+      220 (vsFTPd 3.0.3)
+      Name (10.10.10.5:kali): anonymous
+      331 Please specify the password.
+      Password:
+      230 Login successful.                                ← you are in
+      Remote system type is UNIX.
+      Using binary mode to transfer files.
+      ftp> ls -la
+      229 Entering Extended Passive Mode (|||40521|)
+      150 Here comes the directory listing.
+      drwxr-xr-x    3 ftp      ftp          4096 Sep 16  2025 .
+      -rw-r--r--    1 ftp      ftp          8138 Sep 16  2025 Notes.txt
+      drwxrwxrwx    2 ftp      ftp          4096 Sep 16  2025 uploads   ← writable
+      226 Directory send OK.
+    read_output:
+      - "`230` = logged in; `530` = refused"
+      - "`ls -la` shows hidden files (`.ssh`, `.bash_history`) in home-directory style setups"
+      - "Owner and group names (`ftp`, `alice`) are usernames → `users.txt`"
+      - "The `w` bits show where you can upload"
+    next:
+      - text: "Readable files → download everything"
+        step: ftp#download
+      - text: "Writable directory → upload test"
+        step: ftp#upload
+
+  - id: login
+    title: Log in with credentials
+    why: A valid account usually lands in that user's home directory with more files and write access.
+    tags: [login]
+    when: [creds]
+    tools:
+      - tool: ftp
+        commands:
+          - cmd: "ftp {{target}}{{^defaultport}} {{port}}{{/defaultport}}"
+            note: "Name: {{user}}, then the password"
+      - tool: lftp
+        commands:
+          - cmd: "lftp -u {{user}},{{pass}} -p {{port}} {{target}}"
+            note: "lftp handles explicit TLS; add -e 'set ftp:ssl-allow no' if TLS fails"
+      - tool: curl
+        commands:
+          - cmd: "curl -s 'ftp://{{target}}:{{port}}/' --user {{user}}:{{pass}}"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ftp {{target}}{{^defaultport}} --port {{port}}{{/defaultport}} {{> nxc_creds}} --ls"
+            cidr: true
+    read_output:
+      - "`230 Login successful.` = valid; note which directory you land in (`pwd`)"
+      - "`530 Login incorrect.` = wrong password, or the user is listed in `/etc/ftpusers`"
+
+  - id: download
+    title: Download everything
+    why: Mirror the whole tree to your machine and search it there, instead of browsing by hand.
+    details: |
+      `wget -m` mirrors recursively into a folder named after the host.
+      `--no-passive` uses active mode, which fixes listings that hang on some
+      servers; drop it if transfers fail. Afterwards, search the files for
+      passwords: `grep -riE 'pass|pwd|secret|key' <folder>`.
+    tags: [download]
+    tools:
+      - tool: wget
+        commands:
+          - cmd: "wget -m --no-passive {{#anon}}--user=anonymous --password=anonymous{{/anon}}{{^anon}}--user={{user}} --password={{pass}}{{/anon}}{{#outdir}} -P {{outdir}}{{/outdir}} 'ftp://{{target}}:{{port}}/'"
+            note: mirror the whole server
+      - tool: ftp
+        commands:
+          - cmd: |-
+              binary
+              prompt off
+              mget *
+            interactive: true
+            prompt: 'ftp>'
+            note: download every file in the current directory
+      - tool: curl
+        commands:
+          - cmd: "curl -s -O 'ftp://{{target}}:{{port}}/{{?file}}' --user {{#anon}}anonymous:anonymous{{/anon}}{{^anon}}{{user}}:{{pass}}{{/anon}}"
+            note: one file
+      - tool: lftp
+        commands:
+          - cmd: "lftp -u {{#anon}}anonymous,anonymous{{/anon}}{{^anon}}{{user}},{{pass}}{{/anon}} -p {{port}} -e 'mirror --parallel=4 . ftp-mirror; quit' {{target}}"
+    output: |
+      FINISHED --2026-12-16 10:24:57--
+      Total wall clock time: 1.2s
+      Downloaded: 15 files, 1.1M in 0.4s (2.6 MB/s)
+    read_output:
+      - "The files land in `./10.10.10.5/` (wget) or `./ftp-mirror/` (lftp)"
+      - "`find 10.10.10.5 -type f | head -50` to see what you got"
+    warnings:
+      - type: noisy
+        text: "`wget -m` downloads the whole server and every file shows up in the transfer log."
+
+  - id: upload
+    title: Test upload
+    why: A writable directory is a foothold when it is also a web root or a folder something executes.
+    details: |
+      Upload a harmless text file and check where it ends up. If the FTP root is
+      also served over HTTP (`/var/www/html`, `C:\inetpub\wwwroot`), browse to it:
+      a file you can upload *and* the web server runs is code execution. Delete
+      your test file afterwards.
+    tags: [upload]
+    tools:
+      - tool: ftp
+        commands:
+          - cmd: |-
+              put test.txt
+              ls -la
+              delete test.txt
+            interactive: true
+            prompt: 'ftp>'
+      - tool: curl
+        commands:
+          - cmd: "curl -s -T test.txt 'ftp://{{target}}:{{port}}/{{?dir}}/' --user {{#anon}}anonymous:anonymous{{/anon}}{{^anon}}{{user}}:{{pass}}{{/anon}}"
+    output: |
+      ftp> put test.txt
+      local: test.txt remote: test.txt
+      229 Entering Extended Passive Mode (|||41203|)
+      150 Ok to send data.
+      226 Transfer complete.                               ← upload works
+    read_output:
+      - "`226 Transfer complete.` = you can write here"
+      - "`553 Could not create file.` / `550 Permission denied.` = no write access in this directory: try the others"
+    next:
+      - text: "Is the FTP root also on the web server? Check with `curl http://<target>/test.txt`"
+
+  - id: brute
+    title: Brute-force or spray logins
+    why: FTP rarely locks accounts by itself, but the system behind it may.
+    tags: [brute]
+    when: [anon]
+    tools:
+      - tool: hydra
+        commands:
+          - cmd: "hydra {{> hydra_creds}} -t 4 ftp://{{target}}:{{port}}"
+      - tool: nxc
+        commands:
+          - cmd: "{{tool.nxc}} ftp {{target}}{{^defaultport}} --port {{port}}{{/defaultport}} {{> nxc_creds}} --continue-on-success"
+            cidr: true
+      - tool: msfconsole
+        commands:
+          - cmd: "msfconsole -q -x 'use auxiliary/scanner/ftp/ftp_login; set RHOSTS {{target}}; set USER_FILE users.txt; set PASS_FILE passwords.txt; run; exit'"
+            oscp: Metasploit module; counts toward the one-machine limit
+    output: |
+      [21][ftp] host: 10.10.10.5   login: alice   password: summer2026       ← valid
+      1 of 1 target successfully completed, 1 valid password found
+    warnings:
+      - type: lockout
+        text: When FTP authenticates against system or domain accounts, failed logins count toward their lockout.
+    read_output:
+      - "Default credentials: SecLists `Passwords/Default-Credentials/ftp-betterdefaultpasslist.txt` holds user:pass pairs; use it with `hydra -C`"
+
+reference:
+  - title: "ftp> commands"
+    columns: [Command, Does]
+    rows:
+      - ["`ls -la` / `dir`", "List, with hidden files"]
+      - ["`ls -R`", "Recursive listing (if the server allows it)"]
+      - ["`cd` / `pwd`", "Change / show directory"]
+      - ["`get <file>` / `mget *`", "Download one / many files"]
+      - ["`put <file>` / `mput *`", "Upload one / many files"]
+      - ["`binary` / `ascii`", "Transfer mode; use binary for anything but text"]
+      - ["`passive`", "Toggle passive mode when listings hang"]
+      - ["`prompt`", "Toggle the per-file confirmation for mget/mput"]
+      - ["`status`", "Show session settings"]
+      - ["`debug` / `trace`", "Show the raw commands sent"]
+      - ["`delete` / `rename`", "Remove / rename a remote file"]
+      - ["`bye` / `quit`", "Leave"]
+  - title: FTP reply codes
+    columns: [Code, Means]
+    rows:
+      - ["`220`", "Service ready (the banner)"]
+      - ["`230`", "Logged in"]
+      - ["`331`", "User OK, password needed"]
+      - ["`530`", "Not logged in / login incorrect"]
+      - ["`150`", "Opening data connection"]
+      - ["`226`", "Transfer complete"]
+      - ["`227` / `229`", "Entering passive / extended passive mode"]
+      - ["`425`", "Can't open data connection (active/passive problem)"]
+      - ["`550`", "File unavailable or permission denied"]
+      - ["`553`", "File name not allowed (upload refused)"]
+      - ["`421`", "Service closing (too many connections, timeout)"]
+      - ["`500` / `502`", "Unknown / unimplemented command"]
+
+troubleshooting:
+  - symptom: "`ls` hangs, or `425 Can't open data connection`"
+    cause: The data channel is blocked in the current mode
+    fix: "Type `passive` to toggle the mode; `wget --no-passive` / drop it"
+  - symptom: "`530 Login incorrect` with valid-looking credentials"
+    cause: The user is denied FTP (`/etc/ftpusers`), or anonymous is off
+    fix: Try the other user names (`ftp`, `anonymous`), then other services
+  - symptom: Downloaded zip or binary is corrupt
+    cause: ASCII mode rewrote line endings
+    fix: "Type `binary` before `get`"
+  - symptom: "`530 Non-anonymous sessions must use encryption`"
+    cause: The server requires explicit TLS
+    fix: "Use `lftp` (does `AUTH TLS`), or `curl --ssl-reqd`"
+  - symptom: "`nc` on 990 shows nothing"
+    cause: Implicit FTPS
+    fix: "`openssl s_client -connect <target>:990`"
+
+config_review:
+  file: /etc/vsftpd.conf
+  read: "grep -v '^#' /etc/vsftpd.conf | sed '/^$/d'"
+  intro: |
+    vsFTPd is the most common FTP server on Linux. ProFTPD uses
+    `/etc/proftpd/proftpd.conf`. Users listed in `/etc/ftpusers` are **denied** FTP
+    access.
+  rows:
+    - setting: "anonymous_enable=YES"
+      why: Anonymous login allowed
+    - setting: "anon_upload_enable=YES"
+      why: Anonymous users can upload
+    - setting: "anon_mkdir_write_enable=YES"
+      why: Anonymous users can create directories
+    - setting: "no_anon_password=YES"
+      why: Anonymous login without even a password prompt
+    - setting: "anon_root=/home/username/ftp"
+      why: Where anonymous users land; check what else is in there
+    - setting: "write_enable=YES"
+      why: Allows STOR, DELE, RNFR/RNTO, MKD, RMD (upload, delete, rename)
+    - setting: "chown_uploads=YES"
+      why: Anonymous uploads are given to another owner
+    - setting: "hide_ids=YES"
+      why: Listings show `ftp` instead of real user and group names
+    - setting: "ls_recurse_enable=YES"
+      why: Allows `ls -R`
+    - setting: "local_enable=YES"
+      why: System users can log in (their passwords travel in plaintext)
+
+report:
+  findings:
+    - Anonymous FTP access
+    - Anonymous or low-privileged write access
+    - Sensitive files readable over FTP
+    - Credentials sent in plaintext (no TLS)
+    - Outdated FTP server version
+  remediation: |
+    Disable anonymous access unless it is needed, and never allow anonymous
+    uploads into a directory that is served or executed. Require TLS (FTPS) or move
+    to SFTP, restrict FTP to the accounts that need it, and keep the server updated.
+
+see_also: [smb, tftp, web]
+sources:
+  - { title: "HackTricks: Pentesting FTP", url: "https://book.hacktricks.wiki/en/network-services-pentesting/pentesting-ftp/index.html" }
+  - { title: "vsftpd.conf manual", url: "https://security.appspot.com/vsftpd/vsftpd_conf.html" }
+  - { title: "RFC 959: File Transfer Protocol", url: "https://www.rfc-editor.org/rfc/rfc959" }
+
+seo:
+  title: "FTP Enumeration (Port 21): Anonymous Login, nmap, wget Mirror"
+  description: "FTP enumeration on port 21: nmap ftp scripts, anonymous login, download everything with wget, test uploads, FTPS with openssl, and brute force with hydra."

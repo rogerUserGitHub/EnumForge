@@ -1,0 +1,84 @@
+id: internal-services
+name: Internal services
+button: Internal
+ports: []
+aliases: [localhost, 127.0.0.1, ss, netstat, port-forward, tunnel]
+category: internal
+os: [linux, windows]
+tags: [info]
+summary: >
+  After a shell: services bound to localhost never showed in your scan. List
+  them, identify them, and tunnel them to your machine.
+
+about: |
+  Once you have a shell, list what is listening **locally**. Services bound to
+  `127.0.0.1` never appeared in your nmap scan, and admins often protect them
+  weakly because "only localhost can reach it": databases without passwords,
+  admin panels, SNMP agents, development servers.
+
+how_it_works: |
+  Commands in the first two steps run **on the target**. The tunnel runs on
+  your machine and makes the remote localhost port appear on your own
+  `127.0.0.1`, so every tool on this site works against it.
+
+  `-t` TCP · `-u` UDP · `-l` listening · `-p` owning process (blank = you need
+  root to see it) · `-n` numbers, no name lookups.
+
+auth_modes: [anon, creds]
+
+steps:
+  - id: list
+    title: List listening ports
+    why: Anything on 127.0.0.1 is new.
+    tags: [scan]
+    tools:
+      - tool: ss
+        commands:
+          - cmd: "ss -tulpn"
+            note: on the target (Linux)
+          - cmd: "netstat -tulpn"
+            note: older Linux
+          - cmd: "netstat -ano | findstr LISTENING"
+            note: on the target (Windows)
+    output: |
+      tcp  LISTEN 0  128  0.0.0.0:80        0.0.0.0:*    ← reachable from anywhere (already in your scan)
+      tcp  LISTEN 0  80   127.0.0.1:3306    0.0.0.0:*    ← localhost only: investigate
+      tcp  LISTEN 0  128  127.0.0.1:8888    0.0.0.0:*    ← localhost only: investigate
+
+  - id: identify
+    title: What is it?
+    why: Banner or HTTP reply, from the target itself.
+    tags: [banner]
+    tools:
+      - tool: nc
+        commands:
+          - cmd: "nc 127.0.0.1 {{?localport}}"
+            note: on the target
+      - tool: curl
+        commands:
+          - cmd: "curl -s http://127.0.0.1:{{?localport}}/"
+            note: on the target
+
+  - id: tunnel
+    title: Tunnel it to your machine
+    why: Then use the normal tools against 127.0.0.1 on your side.
+    details: |
+      No SSH? Use chisel or Ligolo-ng. Meterpreter's `portfwd` works too, but
+      counts toward the OSCP Metasploit limit.
+    tags: [login]
+    tools:
+      - tool: ssh
+        commands:
+          - cmd: "ssh -N -L {{?localport}}:127.0.0.1:{{?localport}} {{user}}@{{target}}"
+            note: "then browse or connect to 127.0.0.1:<localport> on your machine"
+    read_output:
+      - "Pick the matching service on this site and set its target to 127.0.0.1"
+
+see_also: [ssh, snmp, mysql]
+sources:
+  - { title: "ss(8)", url: "https://man7.org/linux/man-pages/man8/ss.8.html" }
+  - { title: "SSH port forwarding", url: "https://man.openbsd.org/ssh#L" }
+
+seo:
+  title: "Internal Services: Find Localhost Ports and Tunnel Them"
+  description: "After a shell: list services bound to 127.0.0.1 with ss or netstat, identify them, and reach them from your machine with an SSH local port forward."
