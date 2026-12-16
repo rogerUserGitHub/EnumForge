@@ -3,7 +3,7 @@
 // JSON-LD blocks are data (type="application/ld+json"), never executed.
 
 /** Public origin of the site. Override with SITE_URL when deploying elsewhere. */
-export const SITE_URL = (process.env.SITE_URL ?? 'https://enumforge.dirkx.dev').replace(/\/$/, '');
+export const SITE_URL = (process.env.SITE_URL ?? 'https://enum-forge.netlify.app').replace(/\/$/, '');
 export const SITE_NAME = 'EnumForge';
 export const SHARE_IMAGE = { path: '/img/enumforge-banner.jpg', width: 1280, height: 720, alt: 'EnumForge: Enumerate. Discover. Exploit. Know your target.' };
 

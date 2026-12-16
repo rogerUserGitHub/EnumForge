@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildPages, homeSeo, pageFiles, sitemapPaths } from '../scripts/build-pages';
 import { block, PAGE_SANITIZE } from '../scripts/markdown';
-import { HOME, robots, sitemap } from '../scripts/seo';
+import { HOME, robots, SITE_URL, sitemap } from '../scripts/seo';
 import contentJson from '../src/generated/content.json';
 import { generatedPages } from '../vite.config';
 import type { Content } from '../src/schema';
@@ -102,8 +102,8 @@ describe('SEO', () => {
       titles.add(title);
       descriptions.add(desc);
       const path = '/' + p.file.replace(/index\.html$/, '');
-      expect(p.html, p.file).toContain(`<link rel="canonical" href="https://enumforge.dirkx.dev${path}" />`);
-      expect(p.html, p.file).toContain('<meta property="og:image" content="https://enumforge.dirkx.dev/img/enumforge-banner.jpg" />');
+      expect(p.html, p.file).toContain(`<link rel="canonical" href="${SITE_URL}${path}" />`);
+      expect(p.html, p.file).toContain(`<meta property="og:image" content="${SITE_URL}/img/enumforge-banner.jpg" />`);
       expect(p.html, p.file).toContain('<meta name="twitter:card" content="summary_large_image" />');
       expect(p.html.match(/<h1[ >]/g)?.length, `${p.file}: one h1`).toBe(1);
     }
@@ -138,11 +138,11 @@ describe('SEO', () => {
   it('the home page head and the sitemap cover every page', () => {
     expect(HOME.description.length).toBeLessThanOrEqual(160);
     const home = homeSeo(content);
-    expect(home.head).toContain('<link rel="canonical" href="https://enumforge.dirkx.dev/" />');
+    expect(home.head).toContain(`<link rel="canonical" href="${SITE_URL}/" />`);
     for (const s of content.services) expect(home.links).toContain(`href="/services/${s.id}/"`);
     const xml = sitemap(sitemapPaths(content), content.builtAt);
-    for (const p of indexable) expect(xml, p.file).toContain(`<loc>https://enumforge.dirkx.dev/${p.file.replace(/index\.html$/, '')}</loc>`);
-    expect(xml).toContain('<loc>https://enumforge.dirkx.dev/</loc>');
-    expect(robots()).toContain('Sitemap: https://enumforge.dirkx.dev/sitemap.xml');
+    for (const p of indexable) expect(xml, p.file).toContain(`<loc>${SITE_URL}/${p.file.replace(/index\.html$/, '')}</loc>`);
+    expect(xml).toContain(`<loc>${SITE_URL}/</loc>`);
+    expect(robots()).toContain(`Sitemap: ${SITE_URL}/sitemap.xml`);
   });
 });
