@@ -11,7 +11,8 @@ toc: true
 1. **Pick a service.** Click a service button (one at a time: another click switches to that service), or type a port or a name in *Search* and press Enter (`445`, `smb`, `samba`, `993`). Category buttons only narrow the list; they don't select anything.
 2. **Say what you want to do** (optional). The *What* buttons (Scan, Banner, Anonymous, Login …) filter the steps. Steps that don't match are collapsed into one line, never removed. Buttons the selected service has no steps for are greyed out, and so are tools that no visible step uses.
 3. **Fill in the target.** IP or hostname, the auth mode (Anonymous, User + password, NT hash) and whatever you have: a user or a user list, a password or a password list, a domain. Empty fields stay visible as yellow `<placeholders>`, so the output still reads as a cheat sheet.
-4. **Copy.** Every command, step and service has its own `[copy]`; *copy all* takes everything visible, with a comment header per step. Interactive session lines (`smb: \>`, `ftp>`, IMAP) come out as comments in *copy all*, so pasting into a shell never runs them on your own machine.
+4. **Pick a tool** (optional). Under *Tools*, one tool at a time can be your preference: every step that offers it opens on that tool's tab. The tool marked `*` is the recommendation for what you have selected: it covers the most visible steps for this service, filter and auth mode. With a range as the target (`10.10.10.0/24`), only commands that take a range count.
+5. **Copy.** Every command, step and service has its own `[copy]`; *copy all* takes everything visible, with a comment header per step. Interactive session lines (`smb: \>`, `ftp>`, IMAP) come out as comments in *copy all*, so pasting into a shell never runs them on your own machine.
 
 Keyboard: `/` jumps to Search, `Esc` clears it, `g` goes to the output, `e` back to the controls.
 
